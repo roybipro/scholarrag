@@ -17,6 +17,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M4 Faithfulness | FR-24..26 | LLM judge + validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
 | M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library |
+| M7 Research write-up | ablation study, error analysis | tooling done: `ablate`, `errors`, `report`; **your runs and interpretation still to do** |
 
 ## Setup
 
@@ -123,6 +124,31 @@ scholarrag calibrate <run>
   ~0.74 while answerable ones start around 0.72, so the two ranges overlap. `calibrate`
   reports when no clean cut exists. The LLM's own refusal then handles the remaining cases,
   and the threshold only saves LLM calls on clearly off-topic questions.
+
+### Results section draft (M7)
+
+```bash
+# Every chunking x retrieval combination, one eval run each. Chunking strategies other
+# than your current one are built in scratch copies; your own index is not touched.
+scholarrag ablate gold/questions.jsonl -c fixed -c section \
+    -v dense -v hybrid -v hybrid-rerank --generate --name thesis
+
+# Draft the results section: setup facts, tables with 95% CIs, Holm-corrected tests
+# against the baseline (the first combination), error analysis, per-tag breakdown.
+scholarrag report --ablation <id> -o docs/results.md --latex docs/results-tables.tex
+
+# Where one run fails, question by question.
+scholarrag errors <run> -o docs/errors-<run>.md
+```
+
+- Each question in `errors` is assigned to the earliest stage that failed:
+  `retrieval_miss`, then `false_refusal`, `unfaithful`, `invalid_citation`; correct ones
+  are `correct` or `ranked_low`. Not-in-corpus questions are `correct_refusal` or
+  `answered_out_of_corpus`. Gold `tags` (e.g. factual, comparison) give the per-tag tables.
+- The draft states setup facts from the runs' configs and leaves interpretation as `TODO`
+  lines. It contains no paper text, so it is safe to commit. `errors` lists generated claims
+  that the judge rejected; check those before sharing.
+- `report run-a run-b ...` works on any runs on the same gold set, not just ablations.
 
 ### Validating the faithfulness checker (M4)
 
