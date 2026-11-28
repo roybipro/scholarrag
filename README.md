@@ -185,9 +185,47 @@ scholarrag --config configs/my-experiment.yaml eval gold/questions.jsonl
 Changing the embedding model requires `scholarrag index` (the stored index records which
 model built it and refuses to mix them). The document registry is kept.
 
-**Hosted LLM (opt-in).** `export ANTHROPIC_API_KEY=...` and set `llm.provider: anthropic` and a
-model such as `claude-sonnet-5-5`. The question and retrieved passages are then sent to the API;
-a warning is logged when this is enabled.
+### Hosted LLMs (no local model needed)
+
+Only the LLM needs to change; embeddings (`bge-small`) stay local, since they are small and
+run fine on a CPU. Any OpenAI-compatible API works, with presets for providers that have
+free tiers:
+
+| `llm.provider` | Key variable | Model IDs |
+|---|---|---|
+| `groq` | `GROQ_API_KEY` | https://console.groq.com/docs/models |
+| `gemini` | `GEMINI_API_KEY` | https://ai.google.dev/gemini-api/docs/models |
+| `openrouter` | `OPENROUTER_API_KEY` | https://openrouter.ai/models?max_price=0 (free models) |
+| `cerebras` | `CEREBRAS_API_KEY` | https://inference-docs.cerebras.ai/models/overview |
+| `mistral` | `MISTRAL_API_KEY` | https://docs.mistral.ai/getting-started/models/ |
+| `anthropic` | `ANTHROPIC_API_KEY` | Claude models (paid) |
+| `openai` | `OPENAI_API_KEY` | any OpenAI-compatible URL via `llm.api_base_url` (also local LM Studio / vLLM) |
+
+```bash
+cp .env.example .env    # then fill in, e.g.:
+#   SCHOLARRAG_LLM__PROVIDER=groq
+#   SCHOLARRAG_LLM__MODEL=<a model ID from the provider's list>
+#   GROQ_API_KEY=...
+scholarrag check-llm    # one tiny request: checks the key, model and endpoint
+```
+
+- **Free tiers change often** (models come and go, limits move), so pick the model ID from
+  the provider's current list rather than from old blog posts. Prefer an instruction-tuned
+  model of roughly 8B parameters or larger; very small models cite poorly.
+- **Rate limits.** An answer plus claim checks is about 5 requests, so a 50-question
+  `eval --generate` is around 250–300 requests and an ablation is several times that. The
+  client retries on 429 and 5xx with backoff (honouring `Retry-After`, `llm.max_retries`).
+  To spread the load, put the judge on another provider
+  (`SCHOLARRAG_FAITHFULNESS__PROVIDER=gemini`, `..._MODEL=...`), which also stops the
+  generator grading its own answers. Retrieval-only evals and ablations need no LLM at all.
+- **Privacy.** The question and the retrieved passages are sent to the provider, and a
+  warning is logged when a hosted provider is used. Some free tiers may use prompts to improve
+  their models or let humans review them. Fine for published papers; don't use free tiers
+  for unpublished drafts or confidential documents.
+- **Reproducibility.** Hosted models change and few honour a seed. Record the provider and
+  model ID (every run's `config.yaml` does), and report results from a single model version.
+- Reasoning models that write `<think>...</think>` before answering are handled: the block is
+  removed before citations are parsed.
 
 ## Layout
 

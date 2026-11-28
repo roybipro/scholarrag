@@ -65,23 +65,33 @@ class RerankConfig(BaseModel):
     model: str = "BAAI/bge-reranker-base"
 
 
+# ollama: local (default). anthropic: Claude API. openai: any OpenAI-compatible endpoint
+# (set api_base_url). groq / gemini / openrouter / cerebras / mistral: presets for hosted
+# OpenAI-compatible APIs with free tiers. fake: tests only.
+LLMProvider = Literal["ollama", "anthropic", "openai", "groq", "gemini", "openrouter",
+                      "cerebras", "mistral", "fake"]
+
+
 class LLMConfig(BaseModel):
-    provider: Literal["ollama", "anthropic", "fake"] = "ollama"
+    provider: LLMProvider = "ollama"
     model: str = "llama3.1:8b"
-    base_url: str = "http://localhost:11434"
-    api_base_url: str = "https://api.anthropic.com"
-    api_key_env: str = "ANTHROPIC_API_KEY"
+    base_url: str = "http://localhost:11434"  # Ollama
+    # Hosted APIs: endpoint and the env var holding the key. None = the provider's default.
+    api_base_url: str | None = None
+    api_key_env: str | None = None
     temperature: float | None = 0.0
     max_tokens: int = 1024
     timeout_s: float = 180.0
     seed: int = 42
+    # Retries on rate limits (HTTP 429) and server errors, honouring Retry-After.
+    max_retries: int = Field(default=5, ge=0, le=10)
 
 
 class FaithfulnessConfig(BaseModel):
     enabled: bool = True
     # Optional separate judge model, so the generator does not grade its own answers.
     # Unset fields fall back to the `llm` section.
-    provider: Literal["ollama", "anthropic", "fake"] | None = None
+    provider: LLMProvider | None = None
     model: str | None = None
 
     def judge_llm_config(self, base: LLMConfig) -> LLMConfig:
@@ -147,6 +157,28 @@ def with_overrides(settings: Settings, overrides: dict[str, Any]) -> Settings:
     return Settings.model_validate(_deep_merge(settings.model_dump(), overrides))
 
 
+def load_dotenv(path: Path = Path(".env")) -> list[str]:
+    """Read KEY=VALUE lines from .env into the environment (API keys, SCHOLARRAG_* settings).
+    Variables already set in the real environment win. Returns the keys it set."""
+    if os.environ.get("SCHOLARRAG_NO_DOTENV") or not path.is_file():
+        return []
+    added = []
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        elif " #" in value:
+            value = value.split(" #", 1)[0].rstrip()
+        if key and key not in os.environ:
+            os.environ[key] = value
+            added.append(key)
+    return added
+
+
 def load_settings(
     config_path: Path | str | None = None, overrides: dict[str, Any] | None = None
 ) -> Settings:
@@ -155,6 +187,7 @@ def load_settings(
     Nested sections given as overrides are merged on top of YAML + env values,
     so overriding one field does not reset its siblings.
     """
+    load_dotenv()
     if config_path is not None:
         os.environ["SCHOLARRAG_CONFIG"] = str(config_path)
     if not overrides:
