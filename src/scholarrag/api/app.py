@@ -3,23 +3,28 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from scholarrag import __version__
 from scholarrag.config import load_settings
 from scholarrag.evaluation.runner import load_run
 from scholarrag.generation.llm import LLMError
-from scholarrag.logs import setup_logging
-from scholarrag.models import DocumentInfo, Filters, QueryResponse
+from scholarrag.logs import get_logger, setup_logging
+from scholarrag.models import Chunk, DocumentInfo, Filters, QueryResponse
 from scholarrag.retrieval.index import IndexMismatchError
 from scholarrag.service import ScholarRAG
 
+log = get_logger("api")
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -37,6 +42,25 @@ class UploadResult(BaseModel):
     error: str | None = None
 
 
+class DocumentUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    year: int | None = Field(default=None, ge=1000, le=3000)
+    tags: list[str] | None = None
+
+
+class ChunkContext(BaseModel):
+    """A chunk with its neighbours in reading order, for the source viewer."""
+
+    chunk: Chunk
+    document: DocumentInfo
+    before: list[Chunk]
+    after: list[Chunk]
+
+
+def sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, default=str)}\n\n"
+
+
 class EvalRequest(BaseModel):
     gold_path: str = "gold/questions.jsonl"
     generate: bool = False
@@ -47,6 +71,12 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
     setup_logging("INFO")
     svc = service or ScholarRAG(load_settings())
     app = FastAPI(title="ScholarRAG", version=__version__)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=svc.settings.api.cors_origins,
+        allow_methods=["GET", "POST", "PATCH", "DELETE"],
+        allow_headers=["content-type"],
+    )
 
     @app.get("/health")
     def health() -> dict[str, Any]:
@@ -78,6 +108,50 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
         doc = report.added[0] if report.added else None
         return UploadResult(status=doc.status if doc else "duplicate", document=doc)
 
+    def _doc(doc_id: str) -> DocumentInfo:
+        doc = svc.registry.get_document(doc_id)
+        if doc is None:
+            raise HTTPException(404, f"no document {doc_id}")
+        return doc
+
+    @app.get("/documents/{doc_id}", response_model=DocumentInfo)
+    def get_document(doc_id: str) -> DocumentInfo:
+        return _doc(doc_id)
+
+    @app.patch("/documents/{doc_id}", response_model=DocumentInfo)
+    def update_document(doc_id: str, req: DocumentUpdate) -> DocumentInfo:
+        _doc(doc_id)
+        tags = None if req.tags is None else sorted({t.strip() for t in req.tags if t.strip()})
+        updated = svc.registry.update_document(doc_id, title=req.title, year=req.year,
+                                               tags=tags)
+        assert updated is not None
+        return updated
+
+    @app.get("/documents/{doc_id}/pdf")
+    def document_pdf(doc_id: str) -> FileResponse:
+        """The original PDF, served inline so the browser viewer can jump to `#page=N`.
+        Only files recorded in the registry are served."""
+        doc = _doc(doc_id)
+        path = Path(doc.path)
+        if not path.is_file():
+            raise HTTPException(410, "the source PDF has been moved or deleted")
+        return FileResponse(path, media_type="application/pdf",
+                            content_disposition_type="inline", filename=path.name)
+
+    @app.get("/chunks/{chunk_id}", response_model=ChunkContext)
+    def chunk_context(chunk_id: str, context: int = Query(default=1, ge=0, le=5)) -> ChunkContext:
+        chunk = svc.registry.get_chunks([chunk_id]).get(chunk_id)
+        if chunk is None:
+            raise HTTPException(404, f"no chunk {chunk_id}")
+        siblings = svc.registry.chunks_for(chunk.doc_id)
+        i = next(n for n, c in enumerate(siblings) if c.id == chunk_id)
+        return ChunkContext(
+            chunk=chunk,
+            document=_doc(chunk.doc_id),
+            before=siblings[max(0, i - context):i] if context else [],
+            after=siblings[i + 1:i + 1 + context] if context else [],
+        )
+
     @app.delete("/documents/{doc_id}")
     def delete_document(doc_id: str) -> dict[str, Any]:
         if not svc.delete_document(doc_id):
@@ -97,9 +171,31 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
         except IndexMismatchError as exc:
             raise HTTPException(409, str(exc)) from exc
 
+    @app.post("/query/stream")
+    def query_stream(req: QueryRequest) -> StreamingResponse:
+        """Server-sent events (FR-22): `retrieved`, then `token`*, optionally `checking`,
+        then `done` with the full QueryResponse; `error` replaces `done` on failure."""
+
+        def events() -> Iterator[str]:
+            try:
+                for name, data in svc.ask_stream(req.question, top_k=req.top_k,
+                                                 filters=req.filters, check=req.check):
+                    yield sse(name, data)
+            except (LLMError, IndexMismatchError) as exc:
+                yield sse("error", {"message": str(exc)})
+            except Exception:  # never leave the client hanging on an open stream
+                log.exception("stream_failed")
+                yield sse("error", {"message": "internal error while answering"})
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.post("/compare")
     def compare() -> None:
-        raise HTTPException(501, "compare is planned for M5 (P1)")
+        raise HTTPException(501, "paper comparison (P1) is not implemented in v1")
 
     @app.post("/eval/run")
     def eval_run(req: EvalRequest) -> dict[str, Any]:

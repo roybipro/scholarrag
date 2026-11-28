@@ -16,7 +16,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M3 Evaluation harness | FR-28..31 | done |
 | M4 Faithfulness | FR-24..26 | LLM judge + validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
-| M6 API + UI | FR-34 API done; streaming (FR-22) and web UI (FR-35) not started |
+| M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library |
 | M7 Research write-up | ablation study, error analysis | tooling done: `ablate`, `errors`, `report`; **your runs and interpretation still to do** |
 
 ## Setup
@@ -50,6 +50,28 @@ scholarrag ask "..." --section method -s results # only search those sections
 
 scholarrag serve                                 # REST API at http://127.0.0.1:8000/docs
 ```
+
+### Web UI (M6)
+
+```bash
+scholarrag serve                      # terminal 1: the API on :8000
+cd web && npm install && npm run dev  # terminal 2: the UI on http://localhost:3000
+```
+
+- **Ask:** answers stream in as they are written, with numbered citations. The cited passages
+  appear in the margin with the quoted span highlighted. Click a number to jump to its
+  passage, expand the surrounding text, or open the PDF at that page. Once the check
+  finishes, unsupported claims get a red wavy underline and partly supported ones a
+  dotted underline (FR-26), with the judge's reason one click away. "Search in" restricts
+  retrieval to one section type.
+- **Library:** upload PDFs, edit titles, years and tags, delete papers, rebuild the index.
+- Set `NEXT_PUBLIC_API_URL` (see `web/.env.example`) if the API is not on
+  `127.0.0.1:8000`. The API only accepts browser requests from `api.cors_origins`.
+
+Streaming API: `POST /query/stream` returns server-sent events: `retrieved` (sources), then
+`token` deltas, `checking` while claims are verified, and `done` with the same body as
+`POST /query`, or `error`. Other endpoints the UI uses: `GET /chunks/{id}?context=1`,
+`GET /documents/{id}/pdf`, `PATCH /documents/{id}`.
 
 ### Evaluation
 
@@ -178,9 +200,10 @@ src/scholarrag/
   generation/             prompt, LLM clients, citation parser, faithfulness judge, answerer
   evaluation/             metrics, gold set, run folders, compare / sweep / calibrate,
                           claim annotation + agreement (kappa)
-  api/app.py              FastAPI
+  api/app.py              FastAPI (incl. SSE streaming)
   cli.py                  Typer CLI
   service.py              wires components together for CLI + API
+web/                      Next.js + TypeScript UI (chat, source viewer, library)
 ```
 
 ## Development
@@ -189,6 +212,7 @@ src/scholarrag/
 pytest --cov      # offline: tests use a hashing embedder and a scripted fake LLM
 ruff check src tests
 mypy
+cd web && npm test && npm run build && npm run typecheck
 ```
 
 Papers (`data/`), indexes and `runs/` are git-ignored. Never commit `.env`.

@@ -1,0 +1,155 @@
+// Types mirror scholarrag.models (Python). Keep them in sync when the API changes.
+
+export type ClaimLabel = "supported" | "partially_supported" | "unsupported" | "no_citation";
+
+export interface DocumentInfo {
+  id: string;
+  title: string;
+  file_hash: string;
+  path: string;
+  year: number | null;
+  tags: string[];
+  status: "indexed" | "no_text_layer" | "failed";
+  num_pages: number;
+  num_chunks: number;
+}
+
+export interface Chunk {
+  id: string;
+  doc_id: string;
+  page: number;
+  section: string | null;
+  text: string;
+  char_start: number;
+  char_end: number;
+}
+
+export interface RetrievedChunk {
+  chunk_id: string;
+  doc_id: string;
+  title: string;
+  page: number;
+  section: string | null;
+  text: string;
+  score: number;
+  rank: number;
+  dense_score: number | null;
+}
+
+export interface Citation {
+  index: number;
+  doc_id: string;
+  title: string;
+  page: number;
+  chunk_id: string;
+  quote: string;
+}
+
+export interface Claim {
+  text: string;
+  citations: number[];
+  label: ClaimLabel | null;
+  rationale: string | null;
+}
+
+export interface QueryResponse {
+  question: string;
+  answer: string;
+  refused: boolean;
+  citations: Citation[];
+  invalid_citations: number[];
+  claims: Claim[];
+  faithfulness: number | null;
+  retrieved_chunks: RetrievedChunk[];
+  latency_ms: Record<string, number>;
+}
+
+export interface ChunkContext {
+  chunk: Chunk;
+  document: DocumentInfo;
+  before: Chunk[];
+  after: Chunk[];
+}
+
+export interface Filters {
+  doc_ids?: string[];
+  years?: number[];
+  tags?: string[];
+  sections?: string[];
+}
+
+export interface QueryRequest {
+  question: string;
+  filters?: Filters;
+  top_k?: number;
+  check?: boolean;
+}
+
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? "http://127.0.0.1:8000").replace(
+  /\/$/,
+  "",
+);
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, init);
+  } catch {
+    throw new ApiError(0, `Can't reach the ScholarRAG API at ${API_URL}. Start it with \`scholarrag serve\`.`);
+  }
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = (await res.json()) as { detail?: unknown };
+      if (typeof body.detail === "string") detail = body.detail;
+      else if (body.detail) detail = JSON.stringify(body.detail);
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return (await res.json()) as T;
+}
+
+const json = (body: unknown): RequestInit => ({
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(body),
+});
+
+export const api = {
+  health: () => request<{ status: string; version: string }>("/health"),
+  documents: () => request<DocumentInfo[]>("/documents"),
+  updateDocument: (id: string, patch: Partial<Pick<DocumentInfo, "title" | "year" | "tags">>) =>
+    request<DocumentInfo>(`/documents/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patch) }),
+  deleteDocument: (id: string) =>
+    request<{ deleted: string }>(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  upload: (file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ status: string; document: DocumentInfo | null; error: string | null }>(
+      "/documents",
+      { method: "POST", body: form },
+    );
+  },
+  rebuildIndex: () => request<{ chunks: number }>("/index/rebuild", { method: "POST" }),
+  chunk: (id: string, context = 1) =>
+    request<ChunkContext>(`/chunks/${encodeURIComponent(id)}?context=${context}`),
+  pdfUrl: (docId: string, page?: number) =>
+    `${API_URL}/documents/${encodeURIComponent(docId)}/pdf${page ? `#page=${page}` : ""}`,
+};
+
+export type StreamEvent =
+  | { event: "retrieved"; data: { chunks: RetrievedChunk[] } }
+  | { event: "token"; data: { text: string } }
+  | { event: "checking"; data: Record<string, never> }
+  | { event: "done"; data: QueryResponse }
+  | { event: "error"; data: { message: string } };
