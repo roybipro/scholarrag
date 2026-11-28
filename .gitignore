@@ -1,0 +1,26 @@
+# Papers, indexes and runs stay local (AC-7, copyright risk in PRD section 14)
+data/*
+!data/raw/
+data/raw/*
+!data/raw/.gitkeep
+runs/
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+.DS_Store

@@ -1,0 +1,3 @@
+{"id": "q001", "question": "Does dense retrieval reduce hallucination when grounding is enforced?", "expected_docs": ["d_REPLACE_WITH_DOC_ID"], "reference_answer": "Yes, according to ...", "tags": ["factual"]}
+{"id": "q002", "question": "Which papers compare BM25 with dense retrieval, and which datasets do they use?", "expected_docs": ["d_REPLACE_A", "d_REPLACE_B"], "tags": ["comparison"]}
+{"id": "q003", "question": "What is the boiling point of tungsten?", "expected_docs": [], "tags": ["not_in_corpus"]}

@@ -1,0 +1,178 @@
+"""SQLite document registry: `documents` and `chunks` tables (PRD section 9)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Sequence
+from pathlib import Path
+
+from sqlalchemy import ForeignKey, Integer, String, Text, create_engine, delete, func, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+from scholarrag.models import Chunk, DocStatus, DocumentInfo
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class DocumentRow(Base):
+    __tablename__ = "documents"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    title: Mapped[str] = mapped_column(Text)
+    file_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    path: Mapped[str] = mapped_column(Text)
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tags: Mapped[str] = mapped_column(Text, default="[]")
+    status: Mapped[str] = mapped_column(String(32), default="indexed")
+    num_pages: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ChunkRow(Base):
+    __tablename__ = "chunks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True)
+    doc_id: Mapped[str] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True
+    )
+    page: Mapped[int] = mapped_column(Integer)
+    section: Mapped[str | None] = mapped_column(Text, nullable=True)
+    text: Mapped[str] = mapped_column(Text)
+    char_start: Mapped[int] = mapped_column(Integer)
+    char_end: Mapped[int] = mapped_column(Integer)
+    seq: Mapped[int] = mapped_column(Integer, index=True)
+
+
+def _to_chunk(row: ChunkRow) -> Chunk:
+    return Chunk(
+        id=row.id,
+        doc_id=row.doc_id,
+        page=row.page,
+        section=row.section,
+        text=row.text,
+        char_start=row.char_start,
+        char_end=row.char_end,
+    )
+
+
+class Registry:
+    def __init__(self, db_path: Path) -> None:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.engine = create_engine(f"sqlite:///{db_path}", future=True)
+        Base.metadata.create_all(self.engine)
+        self._session = sessionmaker(self.engine, expire_on_commit=False)
+
+    def _s(self) -> Session:
+        return self._session()
+
+    # documents -----------------------------------------------------------
+    def has_hash(self, file_hash: str) -> bool:
+        with self._s() as s:
+            q = select(DocumentRow.id).where(DocumentRow.file_hash == file_hash)
+            return s.scalar(q) is not None
+
+    def add_document(self, doc: DocumentInfo, chunks: Sequence[Chunk]) -> None:
+        with self._s() as s, s.begin():
+            s.add(
+                DocumentRow(
+                    id=doc.id,
+                    title=doc.title,
+                    file_hash=doc.file_hash,
+                    path=doc.path,
+                    year=doc.year,
+                    tags=json.dumps(doc.tags),
+                    status=doc.status,
+                    num_pages=doc.num_pages,
+                )
+            )
+            start = (s.scalar(select(func.max(ChunkRow.seq))) or 0) + 1
+            for offset, c in enumerate(chunks):
+                s.add(
+                    ChunkRow(
+                        id=c.id,
+                        doc_id=c.doc_id,
+                        page=c.page,
+                        section=c.section,
+                        text=c.text,
+                        char_start=c.char_start,
+                        char_end=c.char_end,
+                        seq=start + offset,
+                    )
+                )
+
+    def list_documents(self) -> list[DocumentInfo]:
+        with self._s() as s:
+            q = select(ChunkRow.doc_id, func.count()).group_by(ChunkRow.doc_id)
+            counts: dict[str, int] = {doc_id: n for doc_id, n in s.execute(q).all()}
+            rows = s.scalars(select(DocumentRow).order_by(DocumentRow.title)).all()
+            return [self._to_doc(r, counts.get(r.id, 0)) for r in rows]
+
+    def get_document(self, doc_id: str) -> DocumentInfo | None:
+        with self._s() as s:
+            row = s.get(DocumentRow, doc_id)
+            if row is None:
+                return None
+            n = s.scalar(select(func.count()).where(ChunkRow.doc_id == doc_id)) or 0
+            return self._to_doc(row, n)
+
+    def update_document(
+        self,
+        doc_id: str,
+        *,
+        title: str | None = None,
+        year: int | None = None,
+        tags: list[str] | None = None,
+    ) -> DocumentInfo | None:
+        with self._s() as s, s.begin():
+            row = s.get(DocumentRow, doc_id)
+            if row is None:
+                return None
+            if title is not None:
+                row.title = title
+            if year is not None:
+                row.year = year
+            if tags is not None:
+                row.tags = json.dumps(tags)
+        return self.get_document(doc_id)
+
+    def delete_document(self, doc_id: str) -> list[str]:
+        """Delete a document and its chunks; returns the removed chunk IDs."""
+        with self._s() as s, s.begin():
+            ids = list(s.scalars(select(ChunkRow.id).where(ChunkRow.doc_id == doc_id)))
+            s.execute(delete(ChunkRow).where(ChunkRow.doc_id == doc_id))
+            s.execute(delete(DocumentRow).where(DocumentRow.id == doc_id))
+            return ids
+
+    @staticmethod
+    def _to_doc(row: DocumentRow, num_chunks: int) -> DocumentInfo:
+        status: DocStatus = row.status  # type: ignore[assignment]
+        return DocumentInfo(
+            id=row.id,
+            title=row.title,
+            file_hash=row.file_hash,
+            path=row.path,
+            year=row.year,
+            tags=json.loads(row.tags or "[]"),
+            status=status,
+            num_pages=row.num_pages,
+            num_chunks=num_chunks,
+        )
+
+    # chunks --------------------------------------------------------------
+    def all_chunks(self) -> list[Chunk]:
+        with self._s() as s:
+            return [_to_chunk(r) for r in s.scalars(select(ChunkRow).order_by(ChunkRow.seq))]
+
+    def chunks_for(self, doc_id: str) -> list[Chunk]:
+        with self._s() as s:
+            q = select(ChunkRow).where(ChunkRow.doc_id == doc_id).order_by(ChunkRow.seq)
+            return [_to_chunk(r) for r in s.scalars(q)]
+
+    def get_chunks(self, chunk_ids: Iterable[str]) -> dict[str, Chunk]:
+        ids = list(chunk_ids)
+        if not ids:
+            return {}
+        with self._s() as s:
+            rows = s.scalars(select(ChunkRow).where(ChunkRow.id.in_(ids)))
+            return {r.id: _to_chunk(r) for r in rows}
