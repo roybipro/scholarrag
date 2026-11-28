@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,7 +13,7 @@ import numpy as np
 
 from scholarrag.config import Settings, with_overrides
 from scholarrag.evaluation.runner import load_gold, run_eval
-from scholarrag.generation.answerer import Answerer
+from scholarrag.generation.answerer import Answerer, StreamEvent
 from scholarrag.generation.faithfulness import LLMJudge
 from scholarrag.generation.llm import LLM, build_llm
 from scholarrag.ingest.chunking import chunk_document
@@ -211,6 +211,11 @@ class ScholarRAG:
     def ask(self, question: str, top_k: int | None = None, filters: Filters | None = None,
             check: bool | None = None) -> QueryResponse:
         return self.answerer().ask(question, top_k=top_k, filters=filters, check=check)
+
+    def ask_stream(self, question: str, top_k: int | None = None,
+                   filters: Filters | None = None,
+                   check: bool | None = None) -> Iterator[StreamEvent]:
+        return self.answerer().ask_stream(question, top_k=top_k, filters=filters, check=check)
 
     def evaluate(self, gold_path: Path, *, generate: bool = False,
                  run_name: str | None = None) -> tuple[Path, dict[str, object]]:
