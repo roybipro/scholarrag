@@ -46,5 +46,7 @@ llm:
 
 faithfulness:
   enabled: true            # LLM-as-judge claim checking (FR-24..26)
+  provider: null           # judge model; null = same as llm.provider
+  model: null              # e.g. qwen2.5:14b, so the generator does not grade itself
 
 seed: 42

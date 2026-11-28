@@ -90,6 +90,9 @@ def run_eval(
                 faithfulness=resp.faithfulness,
                 invalid_citations=resp.invalid_citations,
                 claims=[c.model_dump() for c in resp.claims],
+                # [n] in claims indexes these (the answer's own context), not `retrieved`.
+                citations=[c.model_dump() for c in resp.citations],
+                judge=answerer.checker.name if answerer.checker else None,
                 latency_ms=resp.latency_ms,
             )
         results.append(row)
