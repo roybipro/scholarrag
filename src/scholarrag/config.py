@@ -89,6 +89,13 @@ class FaithfulnessConfig(BaseModel):
         return base.model_copy(update=update)
 
 
+class ApiConfig(BaseModel):
+    # Browser origins allowed to call the API (the Next.js UI in web/ runs on :3000).
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:3000", "http://127.0.0.1:3000"]
+    )
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="SCHOLARRAG_", env_nested_delimiter="__", extra="ignore"
@@ -102,6 +109,7 @@ class Settings(BaseSettings):
     rerank: RerankConfig = RerankConfig()
     llm: LLMConfig = LLMConfig()
     faithfulness: FaithfulnessConfig = FaithfulnessConfig()
+    api: ApiConfig = ApiConfig()
     seed: int = 42
 
     @classmethod

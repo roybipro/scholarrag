@@ -88,3 +88,23 @@ def test_ingest_is_idempotent_and_robust(make_service, corpus: Path) -> None:  #
 def test_missing_folder_raises(make_service, tmp_path: Path) -> None:  # type: ignore[no-untyped-def]
     with pytest.raises(FileNotFoundError):
         make_service().ingest(tmp_path / "nope")
+
+
+def test_title_guess_skips_venue_headers() -> None:
+    from scholarrag.ingest.pdf import _guess_title
+
+    page = (
+        "Findings of the Association for Computational Linguistics: ACL 2026, pages 1\u20139\n"
+        "July 2-7, 2026 \u00a92026 Association for Computational Linguistics\n"
+        "TempTool-R1: Tool-Augmented Reinforcement Learning for Temporal\n"
+        "Knowledge Graph Question Answering\n"
+        "Zicheng Huang1,2, Yajuan Tong1,2\n"
+    )
+    want = ("TempTool-R1: Tool-Augmented Reinforcement Learning for Temporal "
+            "Knowledge Graph Question Answering")
+    assert _guess_title(None, page, "f") == want
+    page2 = ("Proceedings of the 64th Annual Meeting of the ACL (Volume 1: Long Papers), "
+             "pages 25826\u201325845\narXiv:2601.00001v2 [cs.CL]\n"
+             "Temp-R1: An Autonomous Agent\nJane Doe, John Roe\n")
+    assert _guess_title(None, page2, "f") == "Temp-R1: An Autonomous Agent"  # short: no join
+    assert _guess_title("Real Metadata Title", page2, "f") == "Real Metadata Title"

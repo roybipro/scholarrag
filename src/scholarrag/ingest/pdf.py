@@ -14,7 +14,17 @@ from pypdf import PdfReader
 logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 _WS = re.compile(r"[ \t\r\f\v]+")
-_MIN_TEXT_CHARS = 50  # below this across the whole file, treat as no text layer
+_MIN_TEXT_CHARS = 50
+# Running headers on page 1 that are not the paper's title (venue, preprint stamps, licences).
+_NOT_A_TITLE = re.compile(
+    r"^(arxiv|https?:|doi|proceedings of|findings of|in proceedings|published (as|in|by)|"
+    r"accepted (at|to|for)|preprint|under review|journal of|transactions on|vol(ume)?\.? ?\d|"
+    r"copyright|\u00a9|licensed under|frontiers in|received:|original research)"
+    r"|pages? \d+\s*[-\u2013]\s*\d+"
+    r"|^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d{1,2}\b.*\d{4}"
+    r"|\u00a9",
+    re.I,
+)  # below this across the whole file, treat as no text layer
 
 
 @dataclass
@@ -49,9 +59,20 @@ def _guess_title(meta_title: str | None, first_page: str, fallback: str) -> str:
         ("microsoft word", "untitled")
     ):
         return meta_title.strip()
-    for line in first_page.splitlines():
-        line = line.strip()
-        if 10 <= len(line) <= 200 and not line.lower().startswith(("arxiv", "http")):
+    lines = [line.strip() for line in first_page.splitlines()]
+    for i, line in enumerate(lines):
+        if 10 <= len(line) <= 200 and not _NOT_A_TITLE.search(line):
+            # Titles often wrap onto a second line; author lines have commas, digits or
+            # affiliation marks, so those stop the join.
+            nxt = lines[i + 1] if i + 1 < len(lines) else ""
+            if (
+                len(line) >= 40
+                and 3 <= len(nxt) <= 120
+                and not re.search(r"[,@\d*\u2020\u2021\u2660-\u2667]", nxt)
+                and not _NOT_A_TITLE.search(nxt)
+                and not line.endswith((".", "!", "?"))
+            ):
+                return f"{line} {nxt}"
             return line
     return fallback
 
