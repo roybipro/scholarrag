@@ -10,6 +10,7 @@ import re
 from typing import Any
 
 from scholarrag.config import RerankConfig, RetrievalConfig
+from scholarrag.ingest.sections import section_matches
 from scholarrag.logs import StageTimer
 from scholarrag.models import Chunk, DocumentInfo, Filters, RetrievedChunk
 from scholarrag.retrieval.embedder import Embedder
@@ -69,7 +70,7 @@ class Retriever:
         self._bm25 = None
 
     def _allowed_docs(self, filters: Filters, docs: dict[str, DocumentInfo]) -> set[str] | None:
-        if filters.is_empty():
+        if not (filters.doc_ids or filters.years or filters.tags):
             return None
         allowed = set(docs)
         if filters.doc_ids:
@@ -96,15 +97,25 @@ class Retriever:
         if allowed is not None and not allowed:
             return []
 
+        sections = filters.sections
+
+        def keep(cid: str) -> bool:
+            chunk = meta.get(cid)
+            return (
+                chunk is not None
+                and (allowed is None or chunk.doc_id in allowed)
+                and (not sections or section_matches(chunk.section, sections))
+            )
+
         n_cand = max(self.cfg.candidates, top_k)
         with timer.stage("retrieve"):
             # With filters, search everything (flat index, cheap at 10k chunks) then filter.
-            k_search = len(self.index) if allowed is not None else n_cand
+            k_search = n_cand if filters.is_empty() else len(self.index)
             qvec = self.embedder.embed_query(question)
             dense = self.index.search(qvec, k_search)
             meta = self.registry.get_chunks([cid for cid, _ in dense])
-            if allowed is not None:
-                dense = [(c, s) for c, s in dense if c in meta and meta[c].doc_id in allowed]
+            if not filters.is_empty():
+                dense = [(c, s) for c, s in dense if keep(c)]
             dense = dense[:n_cand]
             dense_scores = dict(dense)
 
@@ -114,8 +125,8 @@ class Retriever:
                 sparse = self._bm25.search(question, len(self._bm25.chunk_ids))
                 extra = self.registry.get_chunks([c for c in sparse if c not in meta])
                 meta.update(extra)
-                if allowed is not None:
-                    sparse = [c for c in sparse if c in meta and meta[c].doc_id in allowed]
+                if not filters.is_empty():
+                    sparse = [c for c in sparse if keep(c)]
                 fused = rrf_merge([[c for c, _ in dense], sparse[:n_cand]], self.cfg.rrf_k)
                 ranked = fused[:n_cand]
             else:

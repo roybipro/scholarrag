@@ -27,9 +27,17 @@ class PathsConfig(BaseModel):
 
 
 class ChunkingConfig(BaseModel):
-    strategy: Literal["fixed"] = "fixed"
+    # fixed: windows over each page. section: windows over each section of each page, so
+    # no chunk spans a heading (FR-9). Both label chunks with their section (FR-4).
+    strategy: Literal["fixed", "section"] = "fixed"
     size: int = Field(default=800, gt=50)
     overlap: int = Field(default=150, ge=0)
+    detect_sections: bool = True
+    # Section pieces shorter than this (e.g. a heading at the foot of a page) are merged
+    # with a neighbour instead of becoming a chunk of their own.
+    min_section_chars: int = Field(default=200, ge=0)
+    # Canonical names or heading titles to drop entirely, e.g. ["references"].
+    exclude_sections: list[str] = Field(default_factory=list)
 
 
 class EmbeddingConfig(BaseModel):
@@ -124,6 +132,11 @@ def _deep_merge(base: dict[str, Any], extra: dict[str, Any]) -> dict[str, Any]:
         else:
             out[key] = value
     return out
+
+
+def with_overrides(settings: Settings, overrides: dict[str, Any]) -> Settings:
+    """A copy of `settings` with nested overrides applied and re-validated."""
+    return Settings.model_validate(_deep_merge(settings.model_dump(), overrides))
 
 
 def load_settings(

@@ -87,19 +87,7 @@ class Registry:
                 )
             )
             start = (s.scalar(select(func.max(ChunkRow.seq))) or 0) + 1
-            for offset, c in enumerate(chunks):
-                s.add(
-                    ChunkRow(
-                        id=c.id,
-                        doc_id=c.doc_id,
-                        page=c.page,
-                        section=c.section,
-                        text=c.text,
-                        char_start=c.char_start,
-                        char_end=c.char_end,
-                        seq=start + offset,
-                    )
-                )
+            s.add_all(self._chunk_rows(chunks, start))
 
     def list_documents(self) -> list[DocumentInfo]:
         with self._s() as s:
@@ -143,6 +131,32 @@ class Registry:
             s.execute(delete(ChunkRow).where(ChunkRow.doc_id == doc_id))
             s.execute(delete(DocumentRow).where(DocumentRow.id == doc_id))
             return ids
+
+    def replace_chunks(self, doc_id: str, chunks: Sequence[Chunk]) -> list[str]:
+        """Swap a document's chunks (re-chunking, FR-12); returns the removed chunk IDs."""
+        with self._s() as s, s.begin():
+            ids = list(s.scalars(select(ChunkRow.id).where(ChunkRow.doc_id == doc_id)))
+            s.execute(delete(ChunkRow).where(ChunkRow.doc_id == doc_id))
+            s.flush()
+            start = (s.scalar(select(func.max(ChunkRow.seq))) or 0) + 1
+            s.add_all(self._chunk_rows(chunks, start))
+            return ids
+
+    @staticmethod
+    def _chunk_rows(chunks: Sequence[Chunk], start: int) -> list[ChunkRow]:
+        return [
+            ChunkRow(
+                id=c.id,
+                doc_id=c.doc_id,
+                page=c.page,
+                section=c.section,
+                text=c.text,
+                char_start=c.char_start,
+                char_end=c.char_end,
+                seq=start + offset,
+            )
+            for offset, c in enumerate(chunks)
+        ]
 
     @staticmethod
     def _to_doc(row: DocumentRow, num_chunks: int) -> DocumentInfo:

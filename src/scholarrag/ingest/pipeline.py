@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scholarrag.config import ChunkingConfig
-from scholarrag.ingest.chunking import chunk_pages
+from scholarrag.ingest.chunking import chunk_document
 from scholarrag.ingest.pdf import extract_pdf, sha256_file
 from scholarrag.logs import get_logger
 from scholarrag.models import Chunk, DocumentInfo
@@ -74,7 +74,7 @@ class Ingestor:
         doc_id = doc_id_for(file_hash)
         has_text = extracted.has_text
         chunks = (
-            chunk_pages(doc_id, extracted.pages, self.chunking.size, self.chunking.overlap)
+            chunk_document(doc_id, extracted.pages, self.chunking)
             if has_text
             else []
         )

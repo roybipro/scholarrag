@@ -21,6 +21,9 @@ from scholarrag.evaluation.annotation import (
     sample_items,
     save_items,
 )
+from scholarrag.evaluation.calibration import calibrate as calibrate_threshold
+from scholarrag.evaluation.compare import compare_runs, comparison_markdown, resolve_run
+from scholarrag.evaluation.variants import parse_variant
 from scholarrag.generation.faithfulness import LLMJudge
 from scholarrag.generation.llm import LLMError, build_llm
 from scholarrag.logs import setup_logging
@@ -81,9 +84,31 @@ def ingest(
 
 
 @app.command("index")
-def index_cmd(ctx: typer.Context) -> None:
-    """Rebuild the vector index with the current chunking/embedding config."""
-    n = _service(ctx).rebuild_index()
+def index_cmd(
+    ctx: typer.Context,
+    rechunk: Annotated[bool, typer.Option(
+        "--rechunk", help="Re-extract and re-chunk all PDFs first (after changing `chunking`)."
+    )] = False,
+    strategy: Annotated[str | None, typer.Option(help="Chunking strategy: fixed or section.")]
+    = None,
+) -> None:
+    """Rebuild the vector index with the current embedding config (and chunking, with
+    --rechunk)."""
+    if strategy and not rechunk:
+        _fail("--strategy only applies together with --rechunk")
+    svc = _service(ctx, {"chunking": {"strategy": strategy}} if strategy else None)
+    if rechunk:
+        report = svc.rechunk()
+        typer.echo(f"Re-chunked {report.documents} documents into {report.chunks} chunks "
+                   f"({svc.settings.chunking.strategy}).")
+        for path in report.missing:
+            typer.echo(f"  kept old chunks, source PDF missing or changed: {path}")
+        if strategy and strategy != load_settings(ctx.obj.get("config")).chunking.strategy:
+            typer.secho(f"Note: your config still says chunking.strategy: "
+                        f"{load_settings(ctx.obj.get('config')).chunking.strategy}; set it to "
+                        f"{strategy} so newly ingested papers match.", fg=typer.colors.YELLOW)
+        return
+    n = svc.rebuild_index()
     typer.echo(f"Indexed {n} chunks.")
 
 
@@ -154,6 +179,9 @@ def ask(
     doc: Annotated[list[str] | None, typer.Option("--doc", help="Restrict to doc ID.")] = None,
     year: Annotated[list[int] | None, typer.Option("--year")] = None,
     tag: Annotated[list[str] | None, typer.Option("--tag", "-t")] = None,
+    section: Annotated[list[str] | None, typer.Option(
+        "--section", "-s", help="Restrict to a section, e.g. method, results, related_work."
+    )] = None,
     mode: Annotated[str | None, typer.Option(help="dense or hybrid.")] = None,
     llm_provider: Annotated[str | None, typer.Option(help="ollama or anthropic.")] = None,
     llm_model: Annotated[str | None, typer.Option()] = None,
@@ -172,7 +200,8 @@ def ask(
         llm["model"] = llm_model
     if llm:
         overrides["llm"] = llm
-    filters = Filters(doc_ids=doc or None, years=year or None, tags=tag or None)
+    filters = Filters(doc_ids=doc or None, years=year or None, tags=tag or None,
+                      sections=section or None)
     try:
         resp = _service(ctx, overrides).ask(question, top_k=top_k, filters=filters, check=check)
     except (LLMError, IndexMismatchError) as exc:
@@ -211,6 +240,122 @@ def eval_cmd(
         return
     typer.echo(json.dumps(metrics, indent=2))
     typer.echo(f"Saved run to {run_dir}")
+
+
+def _runs_dir(ctx: typer.Context) -> Path:
+    return load_settings(ctx.obj.get("config")).paths.runs_dir
+
+
+@app.command()
+def compare(
+    ctx: typer.Context,
+    run_a: Annotated[str, typer.Argument(help="Baseline run (folder or run ID).")],
+    run_b: Annotated[str, typer.Argument(help="Candidate run (folder or run ID).")],
+    output: Annotated[Path | None, typer.Option("--output", "-o",
+                                                help="Write a markdown report.")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Paired comparison of two eval runs: deltas, 95% CIs and p-values per metric."""
+    runs = _runs_dir(ctx)
+    try:
+        cmp = compare_runs(resolve_run(runs, run_a), resolve_run(runs, run_b))
+    except (FileNotFoundError, ValueError) as exc:
+        _fail(str(exc))
+        return
+    md = comparison_markdown(cmp)
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(md)
+    typer.echo(json.dumps(cmp, indent=2) if as_json else md)
+
+
+@app.command()
+def sweep(
+    ctx: typer.Context,
+    gold: Annotated[Path, typer.Argument(help="Gold set JSONL.")] = Path("gold/questions.jsonl"),
+    variant: Annotated[list[str] | None, typer.Option(
+        "--variant", "-v",
+        help="Preset (dense, hybrid, dense-rerank, hybrid-rerank) or name:section.key=value,"
+             "... Repeatable; the first is the baseline.",
+    )] = None,
+    generate: Annotated[bool, typer.Option("--generate/--retrieval-only")] = False,
+    name: Annotated[str | None, typer.Option(help="Prefix for the run folders.")] = None,
+) -> None:
+    """Run several retrieval variants on the same index and compare each to the first."""
+    if not gold.exists():
+        _fail(f"gold set not found: {gold}")
+    try:
+        specs = [parse_variant(v) for v in (variant or ["dense", "hybrid"])]
+    except ValueError as exc:
+        _fail(str(exc))
+        return
+    if len({n for n, _ in specs}) != len(specs):
+        _fail("variant names must be unique")
+    try:
+        results = _service(ctx).sweep(gold, specs, generate=generate, run_name=name)
+    except (LLMError, IndexMismatchError) as exc:
+        _fail(str(exc))
+        return
+    keys = ["recall@1", "recall@5", "mrr"] + (
+        ["faithfulness", "refusal_accuracy_not_in_corpus", "false_refusal_rate"]
+        if generate else []
+    )
+    typer.echo("| variant | " + " | ".join(keys) + " | run |")
+    typer.echo("|---" * (len(keys) + 2) + "|")
+    for vname, run_dir, metrics in results:
+        vals = " | ".join(
+            f"{metrics[k]:.3f}" if isinstance(metrics.get(k), int | float) else "-"
+            for k in keys
+        )
+        typer.echo(f"| {vname} | {vals} | {run_dir.name} |")
+    base_name, base_dir, _ = results[0]
+    for vname, run_dir, _ in results[1:]:
+        p = compare_runs(base_dir, run_dir)["paired"]
+        parts = [
+            f"{k} {p[k]['delta']:+.3f} (p={p[k]['p_value']})"
+            for k in ("rr", "recall@5") if k in p
+        ]
+        typer.echo(f"{vname} vs {base_name}: " + ", ".join(parts))
+    typer.echo(f"Full report: scholarrag compare {base_dir.name} <run>")
+
+
+@app.command()
+def calibrate(
+    ctx: typer.Context,
+    run: Annotated[str, typer.Argument(help="An eval run whose gold set has not-in-corpus "
+                                            "questions.")],
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Suggest retrieval.min_score (FR-23) from a run's retrieval scores."""
+    settings = load_settings(ctx.obj.get("config"))
+    try:
+        result = calibrate_threshold(resolve_run(settings.paths.runs_dir, run),
+                                     settings.retrieval.min_score)
+    except (FileNotFoundError, ValueError) as exc:
+        _fail(str(exc))
+        return
+    if as_json:
+        typer.echo(json.dumps(result, indent=2))
+        return
+    rec, cur = result["recommended"], result["current"]
+    a, n = result["answerable_scores"], result["not_in_corpus_scores"]
+    typer.echo(f"Top cosine score, answerable ({result['n_answerable']}): "
+               f"min {a['min']}, median {a['median']}, max {a['max']}")
+    typer.echo(f"Top cosine score, not in corpus ({result['n_not_in_corpus']}): "
+               f"min {n['min']}, median {n['median']}, max {n['max']}")
+    for label, r in (("current", cur), ("recommended", rec)):
+        typer.echo(
+            f"{label:>11}: min_score={r['min_score']}  refusal accuracy="
+            f"{r['refusal_accuracy_not_in_corpus']}  false refusals={r['false_refusal_rate']}"
+            f"  balanced={r['balanced_accuracy']}"
+        )
+    if not result["separable"]:
+        typer.echo("Scores overlap: no threshold separates the two groups cleanly; the LLM's "
+                   "own refusal has to handle the rest.")
+    if result["warning"]:
+        typer.secho(f"Note: {result['warning']}", fg=typer.colors.YELLOW)
+    typer.echo(f"Apply with `retrieval.min_score: {rec['min_score']}` in your config "
+               f"or SCHOLARRAG_RETRIEVAL__MIN_SCORE={rec['min_score']}.")
 
 
 @app.command()

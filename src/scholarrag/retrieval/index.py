@@ -25,6 +25,10 @@ class VectorIndex:
         self.model_name = model_name
         self._index: Any = faiss.IndexFlatIP(dim)
         self.chunk_ids: list[str] = []
+        # Chunking config the indexed chunks were made with (provenance for eval runs);
+        # `mixed_chunking` is set when documents were added under a different config.
+        self.chunking: dict[str, Any] | None = None
+        self.mixed_chunking = False
 
     def __len__(self) -> int:
         return len(self.chunk_ids)
@@ -74,7 +78,8 @@ class VectorIndex:
         index_dir.mkdir(parents=True, exist_ok=True)
         vec_path, meta_path = self.paths(index_dir, name)
         faiss.write_index(self._index, str(vec_path))
-        meta = {"model": self.model_name, "dim": self.dim, "chunk_ids": self.chunk_ids}
+        meta = {"model": self.model_name, "dim": self.dim, "chunk_ids": self.chunk_ids,
+                "chunking": self.chunking, "mixed_chunking": self.mixed_chunking}
         meta_path.write_text(json.dumps(meta))
 
     @classmethod
@@ -91,6 +96,8 @@ class VectorIndex:
         inst = cls(int(meta["dim"]), meta["model"])
         inst._index = faiss.read_index(str(vec_path))
         inst.chunk_ids = list(meta["chunk_ids"])
+        inst.chunking = meta.get("chunking")
+        inst.mixed_chunking = bool(meta.get("mixed_chunking", False))
         if inst._index.ntotal != len(inst.chunk_ids):
             raise IndexMismatchError("index and metadata are out of sync; rebuild the index")
         return inst

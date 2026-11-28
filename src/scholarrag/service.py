@@ -5,15 +5,19 @@ from __future__ import annotations
 import random
 import threading
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from scholarrag.config import Settings
+from scholarrag.config import Settings, with_overrides
 from scholarrag.evaluation.runner import load_gold, run_eval
 from scholarrag.generation.answerer import Answerer
 from scholarrag.generation.faithfulness import LLMJudge
 from scholarrag.generation.llm import LLM, build_llm
+from scholarrag.ingest.chunking import chunk_document
+from scholarrag.ingest.pdf import extract_pdf, sha256_file
 from scholarrag.ingest.pipeline import Ingestor, IngestReport
 from scholarrag.logs import get_logger
 from scholarrag.models import Chunk, Filters, QueryResponse
@@ -23,6 +27,13 @@ from scholarrag.retrieval.retriever import Retriever
 from scholarrag.storage.registry import Registry
 
 log = get_logger("service")
+
+
+@dataclass
+class RechunkReport:
+    documents: int = 0
+    chunks: int = 0
+    missing: list[str] = field(default_factory=list)  # source PDF moved or changed
 
 
 class ScholarRAG:
@@ -121,19 +132,72 @@ class ScholarRAG:
                 report = ingestor.ingest_folder(folder, tags)
             else:
                 report = ingestor.ingest_paths(paths or [], tags)
+            self._note_chunking(bool(report.new_chunks))
             self._embed_chunks(report.new_chunks)
             self._save_index()
         return report
+
+    def _note_chunking(self, adding: bool) -> None:
+        """Track which chunking config produced the indexed chunks."""
+        index = self.index
+        current = self.settings.chunking.model_dump()
+        if index.chunking is None and len(index) == 0:
+            index.chunking = current
+        elif adding and index.chunking is not None and index.chunking != current:
+            index.mixed_chunking = True
+            log.warning("chunking_mixed", extra={"indexed": index.chunking, "config": current,
+                                                 "fix": "scholarrag index --rechunk"})
+
+    def eval_settings(self) -> Settings:
+        """Settings as actually evaluated: chunking comes from the index, not the config,
+        so a run's config.yaml records how its chunks were really made."""
+        chunking = self.index.chunking
+        if self.index.mixed_chunking:
+            log.warning("eval_on_mixed_chunking", extra={"fix": "scholarrag index --rechunk"})
+        if chunking and chunking != self.settings.chunking.model_dump():
+            return with_overrides(self.settings, {"chunking": chunking})
+        return self.settings
 
     def rebuild_index(self) -> int:
         """Re-embed every chunk with the current embedding model (FR-12)."""
         with self._lock:
             chunks = self.registry.all_chunks()
+            old = self._index
             self._index = VectorIndex(self.embedder.dim, self.embedder.name)
+            if old is not None:  # re-embedding keeps the chunks, so keep their provenance
+                self._index.chunking, self._index.mixed_chunking = (
+                    old.chunking, old.mixed_chunking)
             self._embed_chunks(chunks)
             self._save_index()
             log.info("index_rebuilt", extra={"chunks": len(chunks), "model": self.embedder.name})
             return len(chunks)
+
+    def rechunk(self) -> RechunkReport:
+        """Re-extract and re-chunk every document with the current chunking config, keeping
+        document IDs (so gold sets still apply), then rebuild the index (FR-12)."""
+        report = RechunkReport()
+        with self._lock:
+            for doc in self.registry.list_documents():
+                if doc.status != "indexed":
+                    continue
+                path = Path(doc.path)
+                if not path.exists() or sha256_file(path) != doc.file_hash:
+                    report.missing.append(doc.path)
+                    log.warning("rechunk_missing_file", extra={"doc_id": doc.id,
+                                                               "path": doc.path})
+                    continue
+                chunks = chunk_document(doc.id, extract_pdf(path).pages, self.settings.chunking)
+                self.registry.replace_chunks(doc.id, chunks)
+                report.documents += 1
+                report.chunks += len(chunks)
+            self.rebuild_index()
+            assert self._index is not None
+            self._index.chunking = self.settings.chunking.model_dump()
+            self._index.mixed_chunking = bool(report.missing)
+            self._save_index()
+        log.info("rechunk_done", extra={"documents": report.documents, "chunks": report.chunks,
+                                        "strategy": self.settings.chunking.strategy})
+        return report
 
     def delete_document(self, doc_id: str) -> bool:
         with self._lock:
@@ -152,4 +216,34 @@ class ScholarRAG:
                  run_name: str | None = None) -> tuple[Path, dict[str, object]]:
         gold = load_gold(gold_path)
         answerer = self.answerer() if generate else None
-        return run_eval(self.settings, self.retriever, gold, answerer, run_name)
+        return run_eval(self.eval_settings(), self.retriever, gold, answerer, run_name)
+
+    def sweep(
+        self,
+        gold_path: Path,
+        variants: list[tuple[str, dict[str, Any]]],
+        *,
+        generate: bool = False,
+        run_name: str | None = None,
+    ) -> list[tuple[str, Path, dict[str, object]]]:
+        """Evaluate several retrieval/LLM variants on the same index; one run per variant."""
+        gold = load_gold(gold_path)
+        out: list[tuple[str, Path, dict[str, object]]] = []
+        for name, overrides in variants:
+            settings = with_overrides(self.eval_settings(), overrides)
+            same_llm = "llm" not in overrides
+            same_judge = same_llm and "faithfulness" not in overrides
+            child = ScholarRAG(
+                settings,
+                embedder=self.embedder,
+                llm=self._llm if same_llm else None,
+                judge_llm=self._judge_llm if same_judge else None,
+            )
+            child._index = self.index  # share the loaded index
+            answerer = child.answerer() if generate else None
+            label = f"{run_name}-{name}" if run_name else f"sweep-{name}"
+            run_dir, metrics = run_eval(settings, child.retriever, gold, answerer, label)
+            if same_llm and child._llm is not None:
+                self._llm = child._llm  # reuse a lazily built client for later variants
+            out.append((name, run_dir, metrics))
+        return out
