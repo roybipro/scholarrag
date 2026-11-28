@@ -28,7 +28,8 @@ class Embedder(Protocol):
 def _normalise(vecs: Vectors) -> Vectors:
     norms = np.linalg.norm(vecs, axis=1, keepdims=True)
     norms[norms == 0] = 1.0
-    return (vecs / norms).astype(np.float32)
+    out: Vectors = (vecs / norms).astype(np.float32)
+    return out
 
 
 class HashEmbedder:
