@@ -10,7 +10,9 @@ from typing import Annotated, Any
 import typer
 
 from scholarrag.config import load_settings
-from scholarrag.evaluation.agreement import agreement_report, report_markdown
+from scholarrag.evaluation.ablation import load_manifest, run_ablation
+from scholarrag.evaluation.agreement import agreement_report
+from scholarrag.evaluation.agreement import report_markdown as agreement_markdown
 from scholarrag.evaluation.annotation import (
     DEFAULT_LABEL_FILE,
     LabelItem,
@@ -23,6 +25,8 @@ from scholarrag.evaluation.annotation import (
 )
 from scholarrag.evaluation.calibration import calibrate as calibrate_threshold
 from scholarrag.evaluation.compare import compare_runs, comparison_markdown, resolve_run
+from scholarrag.evaluation.errors import analyse, errors_markdown
+from scholarrag.evaluation.report import build_report, report_latex, report_markdown
 from scholarrag.evaluation.variants import parse_variant
 from scholarrag.generation.faithfulness import LLMJudge
 from scholarrag.generation.llm import LLMError, build_llm
@@ -358,6 +362,106 @@ def calibrate(
                f"or SCHOLARRAG_RETRIEVAL__MIN_SCORE={rec['min_score']}.")
 
 
+# ---------------------------------------------------------------------------
+# M7: ablation, error analysis, results draft
+# ---------------------------------------------------------------------------
+@app.command()
+def ablate(
+    ctx: typer.Context,
+    gold: Annotated[Path, typer.Argument(help="Gold set JSONL.")] = Path("gold/questions.jsonl"),
+    chunking: Annotated[list[str] | None, typer.Option(
+        "--chunking", "-c", help="Chunking strategies (fixed, section). Repeatable.")] = None,
+    variant: Annotated[list[str] | None, typer.Option(
+        "--variant", "-v", help="Retrieval variants as in `sweep`. Repeatable.")] = None,
+    generate: Annotated[bool, typer.Option("--generate/--retrieval-only")] = False,
+    name: Annotated[str | None, typer.Option(help="Name for the ablation.")] = None,
+    keep_work: Annotated[bool, typer.Option(
+        help="Keep the scratch registries/indexes built per chunking strategy.")] = False,
+) -> None:
+    """Run every chunking x retrieval combination; your own index is left untouched."""
+    if not gold.exists():
+        _fail(f"gold set not found: {gold}")
+    try:
+        specs = [parse_variant(v) for v in (variant or ["dense", "hybrid", "hybrid-rerank"])]
+    except ValueError as exc:
+        _fail(str(exc))
+        return
+    if len({n for n, _ in specs}) != len(specs):
+        _fail("variant names must be unique")
+    svc = _service(ctx)
+    try:
+        out = run_ablation(svc, gold, chunking or ["fixed", "section"], specs,
+                           generate=generate, name=name, keep_work=keep_work)
+    except (ValueError, LLMError, IndexMismatchError) as exc:
+        _fail(str(exc))
+        return
+    manifest = json.loads((out / "manifest.json").read_text())
+    typer.echo("| chunking | retrieval | R@1 | R@5 | MRR | run |")
+    typer.echo("|---|---|---|---|---|---|")
+    for c in manifest["conditions"]:
+        m = c["metrics"]
+        typer.echo(f"| {c['chunking']} | {c['variant']} | {m['recall@1']:.3f} | "
+                   f"{m['recall@5']:.3f} | {m['mrr']:.3f} | {c['run_id']} |")
+    for strategy, paths in manifest["missing_pdfs"].items():
+        typer.secho(f"Note: {len(paths)} PDFs missing for {strategy}; those papers kept their "
+                    "old chunks.", fg=typer.colors.YELLOW)
+    typer.echo(f"Ablation {manifest['id']}. Draft the results with: "
+               f"scholarrag report --ablation {manifest['id']} -o docs/results.md")
+
+
+@app.command()
+def errors(
+    ctx: typer.Context,
+    run: Annotated[str, typer.Argument(help="Eval run (folder or run ID).")],
+    output: Annotated[Path | None, typer.Option("--output", "-o")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Sort every question in a run into a failure category, overall and by tag."""
+    try:
+        result = analyse(resolve_run(_runs_dir(ctx), run))
+    except (FileNotFoundError, ValueError) as exc:
+        _fail(str(exc))
+        return
+    md = errors_markdown(result)
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(md)
+    typer.echo(json.dumps(result, indent=2) if as_json else md)
+
+
+@app.command()
+def report(
+    ctx: typer.Context,
+    runs: Annotated[list[str] | None, typer.Argument(
+        help="Runs to tabulate (first = baseline); or use --ablation.")] = None,
+    ablation: Annotated[str | None, typer.Option(help="Ablation ID or folder.")] = None,
+    output: Annotated[Path | None, typer.Option("--output", "-o",
+                                                help="Markdown draft.")] = None,
+    latex: Annotated[Path | None, typer.Option(help="Also write booktabs tables.")] = None,
+) -> None:
+    """Draft a results section: tables with CIs, significance vs baseline, error analysis."""
+    runs_dir = _runs_dir(ctx)
+    if bool(runs) == bool(ablation):
+        _fail("give either run IDs or --ablation, not both")
+    try:
+        if ablation:
+            manifest = load_manifest(runs_dir, ablation)
+            conditions, source = manifest["conditions"], f"ablation {manifest['id']}"
+        else:
+            conditions = [{"run_id": resolve_run(runs_dir, r).name} for r in runs or []]
+            source = None
+        rep = build_report(runs_dir, conditions, source=source)
+    except (FileNotFoundError, ValueError) as exc:
+        _fail(str(exc))
+        return
+    md = report_markdown(rep)
+    for path, text in ((output, md), (latex, report_latex(rep) if latex else None)):
+        if path and text:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+    typer.echo(md)
+
+
 @app.command()
 def serve(
     ctx: typer.Context,
@@ -528,7 +632,7 @@ def claims_agreement(
     if reports[0]["n_labelled"] == 0:
         _fail(f"no human labels yet. Run `scholarrag claims label {file}`.")
         return
-    md = report_markdown(reports)
+    md = agreement_markdown(reports)
     if out:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(md)
