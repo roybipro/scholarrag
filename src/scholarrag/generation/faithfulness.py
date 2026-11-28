@@ -26,6 +26,8 @@ _LABELS: tuple[ClaimLabel, ...] = ("partially_supported", "unsupported", "suppor
 
 
 class FaithfulnessChecker(Protocol):
+    name: str
+
     def label(self, claims: Sequence[Claim], chunks: Sequence[RetrievedChunk]) -> list[Claim]: ...
 
 
@@ -50,6 +52,7 @@ def parse_label(raw: str) -> tuple[ClaimLabel, str | None]:
 class LLMJudge:
     def __init__(self, llm: LLM) -> None:
         self.llm = llm
+        self.name = f"llm-judge:{llm.name}"
 
     def label(self, claims: Sequence[Claim], chunks: Sequence[RetrievedChunk]) -> list[Claim]:
         out = []

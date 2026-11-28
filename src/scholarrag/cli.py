@@ -3,13 +3,26 @@
 from __future__ import annotations
 
 import json
+import textwrap
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
 from scholarrag.config import load_settings
-from scholarrag.generation.llm import LLMError
+from scholarrag.evaluation.agreement import agreement_report, report_markdown
+from scholarrag.evaluation.annotation import (
+    DEFAULT_LABEL_FILE,
+    LabelItem,
+    collect_claims,
+    judges_in,
+    load_items,
+    rejudge,
+    sample_items,
+    save_items,
+)
+from scholarrag.generation.faithfulness import LLMJudge
+from scholarrag.generation.llm import LLMError, build_llm
 from scholarrag.logs import setup_logging
 from scholarrag.models import Filters
 from scholarrag.retrieval.index import IndexMismatchError
@@ -216,6 +229,171 @@ def serve(
         os.environ["SCHOLARRAG_CONFIG"] = str(ctx.obj["config"])
     uvicorn.run("scholarrag.api.app:create_app", factory=True, host=host, port=port,
                 reload=reload)
+
+
+# ---------------------------------------------------------------------------
+# M4: faithfulness checker validation
+# ---------------------------------------------------------------------------
+claims_app = typer.Typer(
+    help="Hand-label claims and measure agreement with the faithfulness checker (M4).",
+    no_args_is_help=True,
+)
+app.add_typer(claims_app, name="claims")
+
+_KEYS = {"s": "supported", "p": "partially_supported", "u": "unsupported"}
+
+
+@claims_app.command("export")
+def claims_export(
+    ctx: typer.Context,
+    runs: Annotated[list[Path], typer.Argument(help="Run folders from `eval --generate`.")],
+    out: Annotated[Path, typer.Option("--out", "-o")] = DEFAULT_LABEL_FILE,
+    n: Annotated[int, typer.Option("--n", help="Claims to sample.")] = 100,
+    seed: Annotated[int, typer.Option()] = 42,
+    stratify: Annotated[bool, typer.Option(
+        help="Balance the sample across the judge's labels.")] = False,
+    append: Annotated[bool, typer.Option(help="Add new claims to an existing file.")] = False,
+    force: Annotated[bool, typer.Option(help="Overwrite an existing file (loses labels).")]
+    = False,
+) -> None:
+    """Sample judged claims from eval runs into a label file (paper text: keep it local)."""
+    existing: list[LabelItem] = []
+    if out.exists():
+        existing = load_items(out)
+        labelled = sum(i.human_label is not None for i in existing)
+        if not (append or force):
+            _fail(f"{out} exists with {labelled} human labels. "
+                  "Use --append to add claims or --force to overwrite.")
+            return
+        if force:
+            existing = []
+    svc = _service(ctx)
+    pool = collect_claims(runs, svc.registry)
+    seen = {i.id for i in existing}
+    pool = [i for i in pool if i.id not in seen]
+    if not pool:
+        _fail("no new judged claims found. Run `scholarrag eval <gold> --generate` first.")
+        return
+    stratify_by = judges_in(pool)[0] if stratify else None
+    sample = sample_items(pool, n, seed=seed, stratify_by=stratify_by)
+    save_items(out, existing + sample)
+    typer.echo(f"Wrote {len(sample)} claims to {out} ({len(existing) + len(sample)} total; "
+               f"{len(pool)} available). Next: scholarrag claims label {out}")
+
+
+def _show_item(item: LabelItem, pos: int, total: int) -> None:
+    typer.echo("\n" + "─" * 80)
+    typer.secho(f"[{pos}/{total}]  {item.id}", dim=True)
+    typer.echo(f"Question: {item.question}")
+    typer.secho("\nCLAIM:", bold=True)
+    typer.secho(textwrap.fill(item.claim, 80, initial_indent="  ", subsequent_indent="  "),
+                bold=True)
+    for k, p in enumerate(item.passages, start=1):
+        typer.secho(f"\nSOURCE {k}: {p.title}, p.{p.page}", fg=typer.colors.CYAN)
+        typer.echo(textwrap.fill(p.text, 80, initial_indent="  ", subsequent_indent="  "))
+
+
+@claims_app.command("label")
+def claims_label(
+    file: Annotated[Path, typer.Argument()] = DEFAULT_LABEL_FILE,
+    relabel: Annotated[bool, typer.Option(help="Revisit already labelled claims.")] = False,
+) -> None:
+    """Label claims interactively. The judge's label is hidden. Saves after every answer."""
+    if not file.exists():
+        _fail(f"{file} not found. Create it with `scholarrag claims export`.")
+        return
+    items = load_items(file)
+    todo = [i for i in items if relabel or (i.human_label is None and not i.skipped)]
+    done = sum(i.human_label is not None for i in items)
+    typer.echo(f"{done}/{len(items)} labelled, {len(todo)} to go.\n"
+               "Is the CLAIM supported by the SOURCE text alone (no outside knowledge)?\n"
+               "  s = supported   p = partially supported   u = unsupported\n"
+               "  k = skip (can't judge)   n = add note   q = save and quit")
+    for pos, item in enumerate(todo, start=1):
+        _show_item(item, pos, len(todo))
+        while True:
+            current = f" (now: {item.human_label})" if item.human_label else ""
+            key = typer.prompt(f"\nLabel{current} [s/p/u/k/n/q]").strip().lower()
+            if key in _KEYS:
+                item.human_label = _KEYS[key]  # type: ignore[assignment]
+                item.skipped = False
+                break
+            if key == "k":
+                item.skipped = True
+                break
+            if key == "n":
+                item.note = typer.prompt("Note", default=item.note or "").strip() or None
+                save_items(file, items)
+                continue
+            if key == "q":
+                save_items(file, items)
+                typer.echo(f"Saved. {sum(i.human_label is not None for i in items)}"
+                           f"/{len(items)} labelled.")
+                return
+            typer.echo("Please type s, p, u, k, n or q.")
+        save_items(file, items)
+    typer.echo(f"\nAll done: {sum(i.human_label is not None for i in items)}/{len(items)} "
+               f"labelled. Next: scholarrag claims agreement {file}")
+
+
+@claims_app.command("rejudge")
+def claims_rejudge(
+    ctx: typer.Context,
+    file: Annotated[Path, typer.Argument()] = DEFAULT_LABEL_FILE,
+    provider: Annotated[str | None, typer.Option(help="ollama or anthropic.")] = None,
+    model: Annotated[str | None, typer.Option()] = None,
+) -> None:
+    """Label the same claims with another judge model, to compare judges on one human set."""
+    if not file.exists():
+        _fail(f"{file} not found")
+        return
+    settings = load_settings(ctx.obj.get("config"))
+    update = {k: v for k, v in {"provider": provider, "model": model}.items() if v}
+    try:
+        judge = LLMJudge(build_llm(settings.llm.model_copy(update=update)))
+        items = load_items(file)
+        rejudge(items, judge)
+    except LLMError as exc:
+        _fail(str(exc))
+        return
+    save_items(file, items)
+    typer.echo(f"Labelled {len(items)} claims with {judge.name}.")
+
+
+@claims_app.command("agreement")
+def claims_agreement(
+    file: Annotated[Path, typer.Argument()] = DEFAULT_LABEL_FILE,
+    judge: Annotated[list[str] | None, typer.Option(help="Judge name(s); default all.")]
+    = None,
+    out: Annotated[Path | None, typer.Option("--out", "-o",
+                                             help="Also write the markdown report here.")]
+    = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Cohen's kappa (3-way and binary, with 95% CIs) between your labels and each judge."""
+    if not file.exists():
+        _fail(f"{file} not found")
+        return
+    items = load_items(file)
+    judges = judge or judges_in(items)
+    if not judges:
+        _fail("no judge labels in file")
+        return
+    reports = [agreement_report(items, j) for j in judges]
+    if reports[0]["n_labelled"] == 0:
+        _fail(f"no human labels yet. Run `scholarrag claims label {file}`.")
+        return
+    md = report_markdown(reports)
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md)
+    if as_json:
+        typer.echo(json.dumps(reports, indent=2))
+    else:
+        typer.echo(md)
+    if any(r["n_labelled"] < 100 for r in reports):
+        typer.secho("Note: PRD section 11 asks for at least 100 labelled claims before "
+                    "reporting faithfulness numbers.", fg=typer.colors.YELLOW)
 
 
 if __name__ == "__main__":

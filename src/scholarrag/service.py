@@ -32,6 +32,7 @@ class ScholarRAG:
         *,
         embedder: Embedder | None = None,
         llm: LLM | None = None,
+        judge_llm: LLM | None = None,
     ) -> None:
         self.settings = settings
         random.seed(settings.seed)
@@ -39,6 +40,7 @@ class ScholarRAG:
         self.registry = Registry(settings.paths.db_path)
         self._embedder = embedder
         self._llm = llm
+        self._judge_llm = judge_llm
         self._index: VectorIndex | None = None
         self._retriever: Retriever | None = None
         self._lock = threading.RLock()
@@ -55,6 +57,17 @@ class ScholarRAG:
         if self._llm is None:
             self._llm = build_llm(self.settings.llm)
         return self._llm
+
+    @property
+    def judge_llm(self) -> LLM:
+        """The faithfulness judge; the generator LLM unless `faithfulness.provider/model` is set."""
+        if self._judge_llm is None:
+            f = self.settings.faithfulness
+            if f.provider is None and f.model is None:
+                self._judge_llm = self.llm
+            else:
+                self._judge_llm = build_llm(f.judge_llm_config(self.settings.llm))
+        return self._judge_llm
 
     @property
     def index(self) -> VectorIndex:
@@ -83,7 +96,7 @@ class ScholarRAG:
         return self._retriever
 
     def answerer(self) -> Answerer:
-        return Answerer(self.settings, self.retriever, self.llm, LLMJudge(self.llm))
+        return Answerer(self.settings, self.retriever, self.llm, LLMJudge(self.judge_llm))
 
     # operations ------------------------------------------------------------
     def _save_index(self) -> None:

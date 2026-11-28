@@ -14,7 +14,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M1 Ingest + dense retrieval | FR-1..3, 8, 10..13, 17, 36, 37 | done |
 | M2 Answers with citations | FR-18..21, `ask` | done (Ollama + Anthropic clients) |
 | M3 Evaluation harness | FR-28..31 | done |
-| M4 Faithfulness | FR-24..26 | LLM-judge implemented; **hand-label validation (100 claims, Cohen's kappa) still to do** |
+| M4 Faithfulness | FR-24..26 | LLM judge + validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | implemented, off by default; section detection (FR-4, FR-9) not started |
 | M6 API + UI | FR-34 API done; streaming (FR-22) and web UI (FR-35) not started |
 
@@ -61,6 +61,28 @@ scholarrag eval gold/questions.jsonl --mode hybrid --name hybrid
 Each run writes `runs/<timestamp>[-name]/config.yaml`, `metrics.json` and `results.jsonl`.
 Gold items with `"expected_docs": []` are "not in corpus" questions; they count towards
 `refusal_accuracy_not_in_corpus`, not towards recall.
+
+### Validating the faithfulness checker (M4)
+
+PRD section 11: label 100 claims by hand and report agreement with the automatic checker
+before quoting any faithfulness number.
+
+```bash
+scholarrag eval gold/questions.jsonl --generate --name judged     # answers + judge labels
+scholarrag claims export runs/*-judged --n 100                     # -> data/labels/claims.jsonl
+scholarrag claims label                                            # blind, resumable, saves each answer
+scholarrag claims rejudge --model qwen2.5:14b                      # optional: a second judge, same claims
+scholarrag claims agreement -o docs/faithfulness-validation.md     # κ (3-way + binary), 95% CIs, confusion
+```
+
+- The labeller never shows the judge's label, so your labels stay independent.
+- `--stratify` balances the sample across the judge's labels so rare `unsupported` cases are
+  represented; say so when reporting, since it changes the class mix.
+- Binary κ (supported vs not) is the one that matters for the faithfulness score; 3-way κ
+  also tests the partial / unsupported distinction.
+- Set `faithfulness.model` in the config to judge with a different model than the generator.
+- The label file contains paper text, so it lives in git-ignored `data/labels/`. The
+  agreement report has no paper text and is safe to commit.
 
 ## Configuration
 

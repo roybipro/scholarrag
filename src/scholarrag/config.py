@@ -71,6 +71,14 @@ class LLMConfig(BaseModel):
 
 class FaithfulnessConfig(BaseModel):
     enabled: bool = True
+    # Optional separate judge model, so the generator does not grade its own answers.
+    # Unset fields fall back to the `llm` section.
+    provider: Literal["ollama", "anthropic", "fake"] | None = None
+    model: str | None = None
+
+    def judge_llm_config(self, base: LLMConfig) -> LLMConfig:
+        update = {k: v for k, v in {"provider": self.provider, "model": self.model}.items() if v}
+        return base.model_copy(update=update)
 
 
 class Settings(BaseSettings):
