@@ -187,7 +187,8 @@ def ask(
         "--section", "-s", help="Restrict to a section, e.g. method, results, related_work."
     )] = None,
     mode: Annotated[str | None, typer.Option(help="dense or hybrid.")] = None,
-    llm_provider: Annotated[str | None, typer.Option(help="ollama or anthropic.")] = None,
+    llm_provider: Annotated[str | None, typer.Option(
+        help="ollama, groq, gemini, openrouter, cerebras, mistral, anthropic or openai.")] = None,
     llm_model: Annotated[str | None, typer.Option()] = None,
     check: Annotated[bool | None, typer.Option("--check/--no-check",
                                                help="Run the faithfulness checker.")] = None,
@@ -360,6 +361,29 @@ def calibrate(
         typer.secho(f"Note: {result['warning']}", fg=typer.colors.YELLOW)
     typer.echo(f"Apply with `retrieval.min_score: {rec['min_score']}` in your config "
                f"or SCHOLARRAG_RETRIEVAL__MIN_SCORE={rec['min_score']}.")
+
+
+@app.command("check-llm")
+def check_llm(
+    ctx: typer.Context,
+    judge: Annotated[bool, typer.Option("--judge", help="Check the judge model instead.")]
+    = False,
+) -> None:
+    """Send one tiny request to the configured LLM to check the key, model and endpoint."""
+    import time
+
+    settings = load_settings(ctx.obj.get("config"))
+    cfg = settings.faithfulness.judge_llm_config(settings.llm) if judge else settings.llm
+    try:
+        llm = build_llm(cfg)
+        start = time.perf_counter()
+        reply = llm.complete("Reply with exactly: OK", "Say OK.")
+    except LLMError as exc:
+        _fail(str(exc))
+        return
+    ms = (time.perf_counter() - start) * 1000
+    where = "local" if llm.is_local else "hosted: your questions and passages are sent to it"
+    typer.echo(f"{llm.name} answered {reply[:40]!r} in {ms:.0f} ms ({where}).")
 
 
 # ---------------------------------------------------------------------------

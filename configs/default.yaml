@@ -40,22 +40,31 @@ rerank:
   model: BAAI/bge-reranker-base
 
 llm:
-  provider: ollama         # ollama (local, default) | anthropic (opt-in, sends text off-machine)
+  # ollama: local, free, papers never leave the machine (default).
+  # Hosted (question + retrieved passages are sent to the provider; key from an env var):
+  #   groq | gemini | openrouter | cerebras | mistral  free tiers, OpenAI-compatible
+  #   anthropic                                        Claude API (paid)
+  #   openai                                           any OpenAI-compatible URL (api_base_url)
+  # Hosted providers need `model` set to one of their model IDs; see README.
+  provider: ollama
   model: llama3.1:8b
-  base_url: http://localhost:11434
+  base_url: http://localhost:11434   # Ollama only
+  api_base_url: null       # null = provider default
+  api_key_env: null        # null = provider default (e.g. GROQ_API_KEY)
   temperature: 0.0
   max_tokens: 1024
   timeout_s: 180
-  api:
-  cors_origins:            # browser origins allowed to call the API (web UI dev server)
-    - http://localhost:3000
-    - http://127.0.0.1:3000
-
-seed: 42
+  max_retries: 5           # on rate limits (429) and 5xx, honouring Retry-After
+  seed: 42
 
 faithfulness:
   enabled: true            # LLM-as-judge claim checking (FR-24..26)
-  provider: null           # judge model; null = same as llm.provider
-  model: null              # e.g. qwen2.5:14b, so the generator does not grade itself
+  provider: null           # judge provider; null = same as llm.provider
+  model: null              # e.g. a different model, so the generator does not grade itself
+
+api:
+  cors_origins:            # browser origins allowed to call the API (web UI dev server)
+    - http://localhost:3000
+    - http://127.0.0.1:3000
 
 seed: 42

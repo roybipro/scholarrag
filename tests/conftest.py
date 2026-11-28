@@ -13,6 +13,12 @@ from scholarrag.retrieval.embedder import HashEmbedder
 from scholarrag.service import ScholarRAG
 
 
+@pytest.fixture(autouse=True)
+def _ignore_user_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A developer's own .env (API keys, provider choice) must not change test behaviour."""
+    monkeypatch.setenv("SCHOLARRAG_NO_DOTENV", "1")
+
+
 def _esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
