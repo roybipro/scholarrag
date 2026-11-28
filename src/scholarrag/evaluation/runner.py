@@ -70,9 +70,16 @@ def run_eval(
             "answerable": item.answerable,
             "expected_docs": item.expected_docs,
             "retrieved": [
-                {"chunk_id": c.chunk_id, "doc_id": c.doc_id, "page": c.page, "score": c.score}
+                {"chunk_id": c.chunk_id, "doc_id": c.doc_id, "page": c.page,
+                 "section": c.section, "score": c.score, "dense_score": c.dense_score}
                 for c in chunks
             ],
+            # Best cosine score in the answer's context window: what FR-23 thresholds on.
+            "top_dense_score": max(
+                (c.dense_score for c in chunks[: settings.retrieval.top_k]
+                 if c.dense_score is not None),
+                default=None,
+            ),
         }
         if item.answerable:
             row["first_hit_rank"] = first_hit_rank(docs, item.expected_docs)

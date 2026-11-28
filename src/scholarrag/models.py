@@ -48,9 +48,11 @@ class Filters(BaseModel):
     doc_ids: list[str] | None = None
     years: list[int] | None = None
     tags: list[str] | None = None
+    # Canonical section names ("method", "results", ...) or heading titles (FR-4).
+    sections: list[str] | None = None
 
     def is_empty(self) -> bool:
-        return not (self.doc_ids or self.years or self.tags)
+        return not (self.doc_ids or self.years or self.tags or self.sections)
 
 
 class Citation(BaseModel):

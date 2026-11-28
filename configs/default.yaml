@@ -10,9 +10,13 @@ paths:
   runs_dir: runs
 
 chunking:
-  strategy: fixed          # fixed (P0); section-aware is planned (FR-9)
+  strategy: fixed          # fixed | section (no chunk spans a heading, FR-9)
   size: 800                # characters
   overlap: 150
+  detect_sections: true    # label every chunk with its section (FR-4)
+  min_section_chars: 200   # shorter pieces (lone headings) merge with a neighbour
+  exclude_sections: []     # e.g. [references] to keep reference lists out of the index
+  # Changing chunking needs `scholarrag index --rechunk`.
 
 embedding:
   provider: sentence-transformers   # sentence-transformers | hash (offline, tests only)

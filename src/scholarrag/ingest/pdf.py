@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from pypdf import PdfReader
+
+# pypdf logs a warning per unparsed font; those are noise for text extraction.
+logging.getLogger("pypdf").setLevel(logging.ERROR)
 
 _WS = re.compile(r"[ \t\r\f\v]+")
 _MIN_TEXT_CHARS = 50  # below this across the whole file, treat as no text layer

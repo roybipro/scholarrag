@@ -15,7 +15,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M2 Answers with citations | FR-18..21, `ask` | done (Ollama + Anthropic clients) |
 | M3 Evaluation harness | FR-28..31 | done |
 | M4 Faithfulness | FR-24..26 | LLM judge + validation tooling done; **your 100 hand labels still to do** |
-| M5 Quality upgrades | FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | implemented, off by default; section detection (FR-4, FR-9) not started |
+| M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
 | M6 API + UI | FR-34 API done; streaming (FR-22) and web UI (FR-35) not started |
 
 ## Setup
@@ -45,6 +45,7 @@ scholarrag edit d_3f2a9c1b7e44 --year 2023 -t rag -t hallucination
 scholarrag ask "Does hybrid retrieval improve recall over dense retrieval?"
 scholarrag ask "..." --mode hybrid --tag rag -k 8 --json
 scholarrag ask "..." --no-check                  # skip the faithfulness pass (faster)
+scholarrag ask "..." --section method -s results # only search those sections
 
 scholarrag serve                                 # REST API at http://127.0.0.1:8000/docs
 ```
@@ -61,6 +62,45 @@ scholarrag eval gold/questions.jsonl --mode hybrid --name hybrid
 Each run writes `runs/<timestamp>[-name]/config.yaml`, `metrics.json` and `results.jsonl`.
 Gold items with `"expected_docs": []` are "not in corpus" questions; they count towards
 `refusal_accuracy_not_in_corpus`, not towards recall.
+
+### Measuring improvements (M5)
+
+M5's exit criterion is a *measured* improvement over the M3 baseline on your gold set.
+Compare variants on the same questions, so every difference is paired per question:
+
+```bash
+# 1. Retrieval variants on one index (presets: dense, hybrid, dense-rerank, hybrid-rerank;
+#    custom: name:section.key=value,...). The first variant is the baseline.
+scholarrag sweep gold/questions.jsonl -v dense -v hybrid -v hybrid-rerank -v k8:retrieval.top_k=8
+
+# 2. Chunking changes the index, so re-chunk and run again (document IDs stay the same).
+scholarrag eval gold/questions.jsonl --name fixed
+scholarrag index --rechunk --strategy section    # then set chunking.strategy in your config
+scholarrag eval gold/questions.jsonl --name section
+
+# 3. Paired report: what changed, deltas, 95% CIs, p-values, biggest per-question changes.
+scholarrag compare <fixed-run> <section-run> -o docs/m5-section-vs-fixed.md
+
+# 4. Refusal threshold (FR-23) from the gold set's not-in-corpus questions.
+scholarrag calibrate <run>
+```
+
+- **Sections (FR-4, FR-9).** Headings are detected for numbered ("3.2 Training"), roman
+  ("IV. RESULTS"), unnumbered ("Related Work") and appendix ("A Proofs") styles. Every chunk
+  stores its top-level section, under both chunking strategies; `chunking.strategy: section`
+  also stops chunks from spanning headings. Use `chunking.exclude_sections: [references]` to
+  drop reference lists from the index.
+- **Significance.** `compare` uses a paired randomisation test and a bootstrap CI. With
+  ~12 questions, even a +0.1 MRR gain is usually not significant (p ≈ 0.5), which is why the
+  PRD asks for about 50.
+- **Provenance.** The index records the chunking config that made its chunks, and each run's
+  `config.yaml` reports that config, not whatever the YAML says now. Ingesting under a
+  different chunking config marks the index as mixed, and `eval` warns about it until you run
+  `index --rechunk`.
+- **Threshold.** With `bge-small`, top cosine scores for off-topic questions can reach
+  ~0.74 while answerable ones start around 0.72, so the two ranges overlap. `calibrate`
+  reports when no clean cut exists. The LLM's own refusal then handles the remaining cases,
+  and the threshold only saves LLM calls on clearly off-topic questions.
 
 ### Validating the faithfulness checker (M4)
 
@@ -106,11 +146,12 @@ a warning is logged when this is enabled.
 ```
 src/scholarrag/
   config.py               typed settings (YAML + env + overrides)
-  ingest/                 pdf extraction, chunking, ingestion pipeline
+  ingest/                 pdf extraction, section detection, chunking, ingestion pipeline
   storage/registry.py     SQLite documents + chunks
   retrieval/              embedder, FAISS index, retriever (dense / hybrid RRF / rerank / filters)
   generation/             prompt, LLM clients, citation parser, faithfulness judge, answerer
-  evaluation/             metrics, gold set, run folders
+  evaluation/             metrics, gold set, run folders, compare / sweep / calibrate,
+                          claim annotation + agreement (kappa)
   api/app.py              FastAPI
   cli.py                  Typer CLI
   service.py              wires components together for CLI + API
