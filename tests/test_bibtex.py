@@ -27,7 +27,7 @@ from scholarrag.ingest.bibtex import (
 from scholarrag.ingest.pipeline import find_bibtex
 from scholarrag.service import ScholarRAG
 from scholarrag.storage.registry import Registry
-from tests.conftest import make_pdf
+from tests.conftest import GNN_PAGES, make_pdf
 
 
 def _entry(key: str, title: str | None = None, doi: str | None = None) -> BibEntry:
@@ -382,3 +382,94 @@ def test_cli_edit_authors_venue_doi(corpus: Path, tmp_path: Path) -> None:
     assert r.exit_code == 0, r.output
     out = json.loads(r.output[r.output.index("{"):])
     assert (out["authors"], out["venue"], out["doi"]) == (["Ann Lee", "Bo Wu"], "V", "10.9/z")
+
+
+# .bib upload / link_bibtex -----------------------------------------------
+BIB_NEW_TITLE = "Retrieval Augmented Generation Revisited"
+UPLOAD_BIB = (
+    "@inproceedings{lewis2020,\n  title = {Example RAG Paper},\n"
+    "  author = {Lewis, Patrick and Perez, Ethan},\n  year = {2020},\n}\n"
+    "@article{ghost, title = {A Paper That Was Never Ingested Anywhere}}\n"
+)
+
+
+def _rag_doc_id(service: ScholarRAG) -> str:
+    return next(d.id for d in service.registry.list_documents() if d.title == "Example RAG Paper")
+
+
+def test_service_link_bibtex_updates_metadata_not_index(
+    service: ScholarRAG, tmp_path: Path
+) -> None:
+    doc_id = _rag_doc_id(service)
+    before = len(service.index)
+    bib = tmp_path / "refs.bib"
+    bib.write_text(
+        "@article{lewis2020, title = {Example RAG Paper}, author = {Lewis, Patrick}, "
+        "booktitle = {NeurIPS}}\n"
+    )
+    report = service.link_bibtex([bib])
+    assert report.bib_linked == {doc_id: "lewis2020"}
+    assert len(service.index) == before
+    doc = service.registry.get_document(doc_id)
+    assert doc is not None and doc.authors == ["Patrick Lewis"] and doc.venue == "NeurIPS"
+
+
+def test_service_link_bibtex_retrieval_carries_bibtex_title(
+    service: ScholarRAG, tmp_path: Path
+) -> None:
+    doc_id = _rag_doc_id(service)
+    service.retriever.retrieve("retrieval augmented generation")  # warm any caches
+    # DOI link: the BibTeX title differs from the PDF title, so the registry title changes.
+    service.registry.update_document(doc_id, doi="10.1234/rag.1")
+    bib = tmp_path / "refs.bib"
+    bib.write_text(f"@article{{k, title = {{{BIB_NEW_TITLE}}}, doi = {{10.1234/RAG.1}}}}\n")
+    assert service.link_bibtex([bib]).bib_linked == {doc_id: "k"}
+    hits = [h for h in service.retriever.retrieve("retrieval augmented generation")
+            if h.doc_id == doc_id]
+    assert hits and {h.title for h in hits} == {BIB_NEW_TITLE}
+
+
+def test_api_upload_bib_links_and_reports(client: TestClient, service: ScholarRAG) -> None:
+    doc_id = _rag_doc_id(service)
+    r = client.post("/documents", files={"file": ("refs.bib", UPLOAD_BIB.encode())})
+    assert r.status_code == 201
+    assert r.json() == {"status": "linked", "document": None, "error": None,
+                        "bib_linked": {doc_id: "lewis2020"}, "bib_unmatched": ["ghost"]}
+    docs = {d["id"]: d for d in client.get("/documents").json()}
+    assert docs[doc_id]["authors"] == ["Patrick Lewis", "Ethan Perez"]
+    saved = list(service.settings.paths.raw_dir.glob("*_refs.bib"))
+    assert len(saved) == 1 and saved[0].read_text() == UPLOAD_BIB
+    assert len(saved[0].name.split("_", 1)[0]) == 8
+
+
+def test_api_upload_bib_uppercase_extension_accepted(client: TestClient) -> None:
+    r = client.post("/documents", files={"file": ("REFS.BIB", UPLOAD_BIB.encode())})
+    assert r.status_code == 201 and r.json()["status"] == "linked"
+    assert list(r.json()["bib_linked"].values()) == ["lewis2020"]
+
+
+def test_api_upload_bib_twice_does_not_relink_or_report_linked_unmatched(
+    client: TestClient,
+) -> None:
+    files = {"file": ("refs.bib", UPLOAD_BIB.encode())}
+    client.post("/documents", files=files)
+    r = client.post("/documents", files={"file": ("refs.bib", UPLOAD_BIB.encode())})
+    assert r.status_code == 201
+    body = r.json()
+    assert body["bib_linked"] == {}
+    assert body["bib_unmatched"] == ["ghost"]
+    assert "lewis2020" not in body["bib_unmatched"]
+
+
+def test_api_upload_unsupported_type_415_lists_bib(client: TestClient) -> None:
+    r = client.post("/documents", files={"file": ("x.docx", b"hi")})
+    assert r.status_code == 415
+    assert ".bib" in r.json()["detail"]
+
+
+def test_api_upload_pdf_result_has_empty_bib_fields(client: TestClient, tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "solo.pdf", [GNN_PAGES[0] + "\nExtra unique sentence about lipids."])
+    with pdf.open("rb") as f:
+        body = client.post("/documents", files={"file": ("solo.pdf", f)}).json()
+    assert body["status"] == "indexed"
+    assert (body["bib_linked"], body["bib_unmatched"]) == ({}, [])

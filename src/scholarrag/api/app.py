@@ -38,9 +38,11 @@ class QueryRequest(BaseModel):
 
 
 class UploadResult(BaseModel):
-    status: str
+    status: str  # indexed | no_text_layer | duplicate | failed | linked (for .bib uploads)
     document: DocumentInfo | None = None
     error: str | None = None
+    bib_linked: dict[str, str] = Field(default_factory=dict)  # doc_id -> BibTeX key
+    bib_unmatched: list[str] = Field(default_factory=list)
 
 
 class DocumentUpdate(BaseModel):
@@ -93,12 +95,24 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
     @app.post("/documents", response_model=UploadResult, status_code=201)
     async def upload(file: UploadFile = File(...)) -> UploadResult:  # noqa: B008
         name = file.filename or "upload.pdf"
-        if not is_supported(Path(name)):
-            raise HTTPException(415, f"supported file types: {', '.join(SUPPORTED_SUFFIXES)}")
+        is_bib = Path(name).suffix.lower() == ".bib"
+        if not (is_supported(Path(name)) or is_bib):
+            raise HTTPException(
+                415, f"supported file types: {', '.join((*SUPPORTED_SUFFIXES, '.bib'))}"
+            )
         data = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "file too large")
         digest = hashlib.sha256(data).hexdigest()
+        if is_bib:
+            # Kept next to the papers so a later `scholarrag ingest <raw_dir>` relinks too.
+            raw_dir = svc.settings.paths.raw_dir
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            target = raw_dir / f"{digest[:8]}_{_SAFE_NAME.sub('_', Path(name).name)[-120:]}"
+            target.write_bytes(data)
+            report = await run_in_threadpool(svc.link_bibtex, [target])
+            return UploadResult(status="linked", bib_linked=report.bib_linked,
+                                bib_unmatched=report.bib_unmatched)
         if svc.registry.has_hash(digest):
             return UploadResult(status="duplicate")
         raw_dir = svc.settings.paths.raw_dir

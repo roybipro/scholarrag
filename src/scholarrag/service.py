@@ -137,6 +137,12 @@ class ScholarRAG:
             self._save_index()
         return report
 
+    def link_bibtex(self, bib_files: Iterable[Path]) -> IngestReport:
+        """Link BibTeX entries to already-ingested papers (FR-6). Metadata only: the index is
+        unchanged because retrieval reads titles from the registry."""
+        with self._lock:
+            return Ingestor(self.registry, self.settings.chunking).link_bibtex(bib_files)
+
     def _note_chunking(self, adding: bool) -> None:
         """Track which chunking config produced the indexed chunks."""
         index = self.index

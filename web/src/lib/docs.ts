@@ -19,3 +19,22 @@ export function doiUrl(doi: string | null): string | null {
   const d = doi?.trim();
   return d ? `https://doi.org/${encodeURI(d)}` : null;
 }
+
+export const MAX_LISTED_KEYS = 5;
+
+/** Outcome line for a .bib upload, e.g. "Linked 3 papers from refs.bib. No paper for 2 entries: a, b". */
+export function bibUploadMessage(
+  filename: string,
+  result: { bib_linked: Record<string, string>; bib_unmatched: string[] },
+  maxKeys = MAX_LISTED_KEYS,
+): string {
+  const n = Object.keys(result.bib_linked).length;
+  let msg = `Linked ${n} ${n === 1 ? "paper" : "papers"} from ${filename}.`;
+  const miss = result.bib_unmatched;
+  if (miss.length > 0) {
+    const shown = miss.slice(0, maxKeys).join(", ");
+    const more = miss.length > maxKeys ? ` and ${miss.length - maxKeys} more` : "";
+    msg += ` No paper for ${miss.length} ${miss.length === 1 ? "entry" : "entries"}: ${shown}${more}`;
+  }
+  return msg;
+}

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DocumentInfo } from "@/lib/api";
-import { doiUrl, formatAuthors, formatVenue } from "@/lib/docs";
+import { bibUploadMessage, doiUrl, formatAuthors, formatVenue } from "@/lib/docs";
 
 const STATUS_TEXT: Record<DocumentInfo["status"], string> = {
   indexed: "Searchable",
@@ -141,11 +141,12 @@ export function Library() {
       try {
         const r = await api.upload(file);
         const result =
+          r.status === "linked" ? bibUploadMessage(file.name, r) :
           r.status === "duplicate" ? "Already in the library" :
           r.status === "failed" ? `Could not read it: ${r.error}` :
           r.status === "no_text_layer" ? "Added, but it has no text layer (scanned), so it can't be searched" :
           `Added, ${r.document?.num_chunks ?? 0} passages indexed`;
-        lines.push({ name: file.name, result, ok: r.status === "indexed" || r.status === "duplicate" });
+        lines.push({ name: file.name, result, ok: r.status === "indexed" || r.status === "linked" || r.status === "duplicate" });
       } catch (e) {
         lines.push({ name: file.name, result: (e as Error).message, ok: false });
       }
@@ -186,7 +187,7 @@ export function Library() {
             <input
               ref={input}
               type="file"
-              accept="application/pdf,.pdf,.md,.markdown,.txt,.tex,text/markdown,text/plain"
+              accept="application/pdf,.pdf,.md,.markdown,.txt,.tex,.bib,text/markdown,text/plain"
               multiple
               disabled={uploading}
               className="visually-hidden"
@@ -213,7 +214,7 @@ export function Library() {
       {loadError && <p className="answer-error" role="alert">{loadError}</p>}
       {docs && docs.length === 0 && (
         <div className="empty">
-          <p>No papers yet. Upload papers (PDF, Markdown, LaTeX or text) here, or add a whole folder from the terminal:</p>
+          <p>No papers yet. Upload papers (PDF, Markdown, LaTeX or text) or a BibTeX file here, or add a whole folder from the terminal:</p>
           <pre><code>scholarrag ingest data/raw/</code></pre>
         </div>
       )}

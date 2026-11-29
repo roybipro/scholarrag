@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { doiUrl, formatAuthors, formatVenue } from "./docs";
+import { bibUploadMessage, doiUrl, formatAuthors, formatVenue } from "./docs";
 
 describe("formatAuthors", () => {
   it("returns empty for no authors", () => expect(formatAuthors([])).toBe(""));
@@ -24,4 +24,19 @@ describe("doiUrl", () => {
     expect(doiUrl(null)).toBeNull();
     expect(doiUrl("  ")).toBeNull();
   });
+});
+
+describe("bibUploadMessage", () => {
+  it("reports links only", () =>
+    expect(bibUploadMessage("r.bib", { bib_linked: { d1: "a", d2: "b" }, bib_unmatched: [] })).toBe(
+      "Linked 2 papers from r.bib.",
+    ));
+  it("singular forms", () =>
+    expect(bibUploadMessage("r.bib", { bib_linked: { d1: "a" }, bib_unmatched: ["x"] })).toBe(
+      "Linked 1 paper from r.bib. No paper for 1 entry: x",
+    ));
+  it("caps listed keys", () =>
+    expect(
+      bibUploadMessage("r.bib", { bib_linked: {}, bib_unmatched: ["a", "b", "c", "d", "e", "f", "g"] }),
+    ).toBe("Linked 0 papers from r.bib. No paper for 7 entries: a, b, c, d, e and 2 more"));
 });

@@ -129,6 +129,14 @@ const json = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+export interface UploadResult {
+  status: string; // indexed | no_text_layer | duplicate | failed | linked
+  document: DocumentInfo | null;
+  error: string | null;
+  bib_linked: Record<string, string>;
+  bib_unmatched: string[];
+}
+
 export const api = {
   health: () => request<{ status: string; version: string }>("/health"),
   documents: () => request<DocumentInfo[]>("/documents"),
@@ -139,10 +147,7 @@ export const api = {
   upload: (file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return request<{ status: string; document: DocumentInfo | null; error: string | null }>(
-      "/documents",
-      { method: "POST", body: form },
-    );
+    return request<UploadResult>("/documents", { method: "POST", body: form });
   },
   rebuildIndex: () => request<{ chunks: number }>("/index/rebuild", { method: "POST" }),
   chunk: (id: string, context = 1) =>

@@ -60,8 +60,9 @@ from `year:` or `date:`. LaTeX takes the title from `\title` and the year from `
 `\section` / `\subsection` become numbered headings. This is a light regex conversion, not a
 full TeX parser: macros you define yourself are dropped.
 
-BibTeX: put `.bib` files anywhere under the folder you pass to `scholarrag ingest`. After the
-papers are added, each entry is linked to a paper that has no entry yet (FR-6). Matching tries
+BibTeX: put `.bib` files anywhere under the folder you pass to `scholarrag ingest`, or upload one
+in the web Library (`POST /documents`), which links it against papers already in the library and
+keeps a copy in `data/raw/`. After the papers are added, each entry is linked to a paper that has no entry yet (FR-6). Matching tries
 the DOI first (the entry's DOI against a DOI found in the paper's first-page text), then the
 normalised title, then a close title match (similarity of at least 0.92; titles under 12
 characters only match exactly). One entry goes to at most one paper and the reverse. A linked
