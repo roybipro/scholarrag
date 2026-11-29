@@ -63,7 +63,7 @@ def test_ingest_is_idempotent_and_robust(make_service, corpus: Path) -> None:  #
     shutil.copy(corpus / "rag.pdf", corpus / "rag_copy.pdf")  # duplicate content
     (corpus / "broken.pdf").write_bytes(b"%PDF-1.4 this is not a real pdf")
     make_pdf(corpus / "scanned.pdf", [""])  # no text layer
-    (corpus / "notes.txt").write_text("ignored")
+    (corpus / "notes.docx").write_text("ignored")  # unsupported type
 
     svc: ScholarRAG = make_service()
     report = svc.ingest(corpus, tags=["rag"])

@@ -51,6 +51,14 @@ scholarrag ask "..." --section method -s results # only search those sections
 scholarrag serve                                 # REST API at http://127.0.0.1:8000/docs
 ```
 
+Supported inputs: `.pdf`, `.md`, `.markdown`, `.txt` and `.tex`. Folder ingest searches
+recursively and ignores other files; the web UI and `POST /documents` reject other types (HTTP 415).
+Text formats have no pages, so the whole file counts as page 1 and citations show `p. 1`.
+Markdown takes the title from front matter `title:` or the first `# ` heading, and the year
+from `year:` or `date:`. LaTeX takes the title from `\title` and the year from `\date`, and
+`\section` / `\subsection` become numbered headings. This is a light regex conversion, not a
+full TeX parser: macros you define yourself are dropped.
+
 ### Web UI (M6)
 
 ```bash
@@ -64,7 +72,7 @@ cd web && npm install && npm run dev  # terminal 2: the UI on http://localhost:3
   finishes, unsupported claims get a red wavy underline and partly supported ones a
   dotted underline (FR-26), with the judge's reason one click away. "Search in" restricts
   retrieval to one section type.
-- **Library:** upload PDFs, edit titles, years and tags, delete papers, rebuild the index.
+- **Library:** upload papers (PDF, Markdown, LaTeX, text), edit titles, years and tags, delete papers, rebuild the index.
 - Set `NEXT_PUBLIC_API_URL` (see `web/.env.example`) if the API is not on
   `127.0.0.1:8000`. The API only accepts browser requests from `api.cors_origins`.
 

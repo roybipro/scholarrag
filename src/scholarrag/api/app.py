@@ -19,6 +19,7 @@ from scholarrag import __version__
 from scholarrag.config import load_settings
 from scholarrag.evaluation.runner import load_run
 from scholarrag.generation.llm import LLMError
+from scholarrag.ingest.pipeline import SUPPORTED_SUFFIXES, is_supported
 from scholarrag.logs import get_logger, setup_logging
 from scholarrag.models import Chunk, DocumentInfo, Filters, QueryResponse
 from scholarrag.retrieval.index import IndexMismatchError
@@ -89,8 +90,8 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
     @app.post("/documents", response_model=UploadResult, status_code=201)
     async def upload(file: UploadFile = File(...)) -> UploadResult:  # noqa: B008
         name = file.filename or "upload.pdf"
-        if not name.lower().endswith(".pdf"):
-            raise HTTPException(415, "only PDF files are supported in v1")
+        if not is_supported(Path(name)):
+            raise HTTPException(415, f"supported file types: {', '.join(SUPPORTED_SUFFIXES)}")
         data = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "file too large")
@@ -129,13 +130,16 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
 
     @app.get("/documents/{doc_id}/pdf")
     def document_pdf(doc_id: str) -> FileResponse:
-        """The original PDF, served inline so the browser viewer can jump to `#page=N`.
-        Only files recorded in the registry are served."""
+        """The original file, served inline so the browser PDF viewer can jump to `#page=N`.
+        Text inputs (.md, .txt, .tex) are served as UTF-8 plain text. Only files recorded in
+        the registry are served."""
         doc = _doc(doc_id)
         path = Path(doc.path)
         if not path.is_file():
-            raise HTTPException(410, "the source PDF has been moved or deleted")
-        return FileResponse(path, media_type="application/pdf",
+            raise HTTPException(410, "the source file has been moved or deleted")
+        media_type = ("application/pdf" if path.suffix.lower() == ".pdf"
+                      else "text/plain; charset=utf-8")
+        return FileResponse(path, media_type=media_type,
                             content_disposition_type="inline", filename=path.name)
 
     @app.get("/chunks/{chunk_id}", response_model=ChunkContext)

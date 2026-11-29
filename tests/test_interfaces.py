@@ -56,7 +56,7 @@ def test_api_documents_and_query(client: TestClient, tmp_path: Path) -> None:
     with pdf.open("rb") as f:
         assert client.post("/documents", files={"file": ("x.pdf", f)}).json()["status"] \
             == "duplicate"
-    assert client.post("/documents", files={"file": ("x.txt", b"hi")}).status_code == 415
+    assert client.post("/documents", files={"file": ("x.docx", b"hi")}).status_code == 415
 
     q = client.post("/query", json={"question": "dense retrieval hallucination", "top_k": 3})
     body = q.json()

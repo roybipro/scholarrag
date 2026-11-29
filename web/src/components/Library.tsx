@@ -41,7 +41,7 @@ function Row({ doc, onChanged, onDeleted }: { doc: DocumentInfo; onChanged: (d: 
   }
 
   async function remove() {
-    if (!window.confirm(`Delete "${doc.title}" and its passages from the index? The PDF file stays on disk.`)) return;
+    if (!window.confirm(`Delete "${doc.title}" and its passages from the index? The source file stays on disk.`)) return;
     try {
       await api.deleteDocument(doc.id);
       onDeleted();
@@ -167,11 +167,11 @@ export function Library() {
         </div>
         <div className="library-actions">
           <label className="button">
-            {uploading ? "Uploading" : "Upload PDFs"}
+            {uploading ? "Uploading" : "Upload papers"}
             <input
               ref={input}
               type="file"
-              accept="application/pdf,.pdf"
+              accept="application/pdf,.pdf,.md,.markdown,.txt,.tex,text/markdown,text/plain"
               multiple
               disabled={uploading}
               className="visually-hidden"
@@ -198,7 +198,7 @@ export function Library() {
       {loadError && <p className="answer-error" role="alert">{loadError}</p>}
       {docs && docs.length === 0 && (
         <div className="empty">
-          <p>No papers yet. Upload PDFs here, or add a whole folder from the terminal:</p>
+          <p>No papers yet. Upload papers (PDF, Markdown, LaTeX or text) here, or add a whole folder from the terminal:</p>
           <pre><code>scholarrag ingest data/raw/</code></pre>
         </div>
       )}
