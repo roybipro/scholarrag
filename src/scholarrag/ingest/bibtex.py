@@ -8,6 +8,7 @@ then by normalised title, with a close-match fallback for small title difference
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import re
 import unicodedata
@@ -21,7 +22,12 @@ _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.I)
 _ACCENTS = {"\"": "\u0308", "'": "\u0301", "`": "\u0300", "^": "\u0302", "~": "\u0303",
             "c": "\u0327", "=": "\u0304", ".": "\u0307", "u": "\u0306", "v": "\u030c",
             "H": "\u030b"}
-_ACCENT_CMD = re.compile(r"\\([\"'`^~c=.uvH])\s*\{?\s*([A-Za-z])\s*\}?")
+# Symbol accents (\"o, \'{e}) take an optional brace; letter accents (\c, \u, \v, \H) need
+# a brace or a space so they don't eat the start of \cite, \chi, \url or \vec.
+_ACCENT_CMD = re.compile(
+    r"\\(?:([\"'`^~=.])\s*\{?\s*([A-Za-z])\s*\}?"
+    r"|([cuvH])(?:\s*\{\s*([A-Za-z])\s*\}|\s+([A-Za-z])(?![A-Za-z])))"
+)
 _LETTERS = {"ss": "ß", "o": "ø", "O": "Ø", "ae": "æ", "AE": "Æ", "aa": "å", "AA": "Å",
             "l": "ł", "L": "Ł"}
 # Whole command names only, so \l never eats the start of \left.
@@ -49,9 +55,12 @@ class BibEntry:
 
 def latex_to_unicode(text: str) -> str:
     """Turn common LaTeX escapes into Unicode and drop grouping braces."""
-    text = _ACCENT_CMD.sub(
-        lambda m: unicodedata.normalize("NFC", m.group(2) + _ACCENTS[m.group(1)]), text
-    )
+    def accent(m: re.Match[str]) -> str:
+        cmd = m.group(1) or m.group(3)
+        letter = m.group(2) or m.group(4) or m.group(5)
+        return unicodedata.normalize("NFC", letter + _ACCENTS[cmd])
+
+    text = _ACCENT_CMD.sub(accent, text)
     text = _LETTER_CMD.sub(lambda m: _LETTERS[m.group(1)], text)
     for src, dst in _SPECIAL.items():
         text = text.replace(src, dst)
@@ -79,13 +88,30 @@ def normalize_title(title: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", folded).split())
 
 
+def _top_level_and(raw: str) -> list[str]:
+    """Split on " and " outside braces, so {Barnes and Noble} stays one author."""
+    parts, depth, start = [], 0, 0
+    for m in re.finditer(r"[{}]|\s+and\s+", raw):
+        tok = m.group(0)
+        if tok == "{":
+            depth += 1
+        elif tok == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            parts.append(raw[start:m.start()])
+            start = m.end()
+    parts.append(raw[start:])
+    return parts
+
+
 def _split_authors(raw: str) -> tuple[str, ...]:
     names = []
-    for part in re.split(r"\s+and\s+", latex_to_unicode(raw)):
-        part = part.strip()
+    for chunk in _top_level_and(raw):
+        protected = chunk.strip().startswith("{") and chunk.strip().endswith("}")
+        part = latex_to_unicode(chunk).strip()
         if not part or part.lower() == "others":
             continue
-        if "," in part:  # "Last, First" or "Last, Jr, First"
+        if "," in part and not protected:  # "Last, First" or "Last, Jr, First"
             pieces = [p.strip() for p in part.split(",")]
             part = " ".join([*pieces[1:][::-1], pieces[0]])
         names.append(" ".join(part.split()))
@@ -93,9 +119,10 @@ def _split_authors(raw: str) -> tuple[str, ...]:
 
 
 class _Scanner:
-    def __init__(self, text: str, pos: int) -> None:
+    def __init__(self, text: str, pos: int, limit: int | None = None) -> None:
         self.s = text
         self.i = pos
+        self.limit = len(text) if limit is None else limit
 
     def skip_ws(self) -> None:
         while self.i < len(self.s) and self.s[self.i].isspace():
@@ -107,7 +134,7 @@ class _Scanner:
     def read_until(self, close: str) -> str:
         """Read up to the matching `close` (the opening char is already consumed)."""
         depth, start = 0, self.i
-        while self.i < len(self.s):
+        while self.i < self.limit:
             c = self.s[self.i]
             if c == "\\":
                 self.i += 2
@@ -121,6 +148,7 @@ class _Scanner:
                 self.i += 1
                 return out
             self.i += 1
+        self.i = min(self.i, self.limit)
         raise ValueError("unterminated value")
 
     def read_value(self) -> str:
@@ -151,7 +179,13 @@ class _Scanner:
 def parse_bibtex(text: str) -> list[BibEntry]:
     """Parse every entry in `text`. Malformed entries are skipped, not fatal."""
     entries: list[BibEntry] = []
+    # A value never runs past the next line that starts an entry, and text a failed scan
+    # already covered is not rescanned: malformed input stays linear-time, not quadratic.
+    line_starts = [m.start() for m in re.finditer(r"(?m)^[ \t]*@", text)]
+    resume = 0
     for m in re.finditer(r"@\s*([A-Za-z]+)\s*([{(])", text):
+        if m.start() < resume:
+            continue
         entry_type = m.group(1).lower()
         if entry_type in _SKIP_TYPES:
             continue
@@ -159,7 +193,9 @@ def parse_bibtex(text: str) -> list[BibEntry]:
         key_m = _KEY.match(text, m.end())
         if not key_m:
             continue
-        sc = _Scanner(text, key_m.end())
+        nxt = bisect.bisect_right(line_starts, m.start())
+        limit = line_starts[nxt] if nxt < len(line_starts) else len(text)
+        sc = _Scanner(text, key_m.end(), limit)
         fields: dict[str, str] = {}
         try:
             while True:
@@ -175,13 +211,23 @@ def parse_bibtex(text: str) -> list[BibEntry]:
                 if sc.peek() == ",":
                     sc.i += 1
         except ValueError:
+            resume = sc.i
             continue
         entries.append(_to_entry(key_m.group(1), entry_type, fields))
     return entries
 
 
+_ID_FIELDS = {"doi", "url", "eprint"}
+
+
+def _unescape_id(value: str) -> str:
+    return value.replace(r"\_", "_").replace(r"\%", "%").replace("{", "").replace("}", "").strip()
+
+
 def _to_entry(key: str, entry_type: str, raw: dict[str, str]) -> BibEntry:
-    clean = {k: latex_to_unicode(v) for k, v in raw.items()}
+    # Identifiers keep their characters: "--" in a DOI is not an en dash.
+    clean = {k: (_unescape_id(v) if k in _ID_FIELDS else latex_to_unicode(v))
+             for k, v in raw.items()}
     year_m = re.search(r"(19|20)\d{2}", clean.get("year") or clean.get("date") or "")
     venue = clean.get("journal") or clean.get("booktitle") or clean.get("publisher")
     if not venue and clean.get("archiveprefix", "").lower() == "arxiv":

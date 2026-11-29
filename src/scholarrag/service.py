@@ -50,7 +50,9 @@ class ScholarRAG:
     ) -> None:
         self.settings = settings
         if ocr is None and settings.ocr.enabled:
-            ocr = TesseractOcr(settings.ocr.language, settings.ocr.dpi)
+            ocr = TesseractOcr(settings.ocr.language, settings.ocr.dpi,
+                               max_pages=settings.ocr.max_pages,
+                               timeout_s=settings.ocr.timeout_s)
         self.ocr = ocr
         random.seed(settings.seed)
         np.random.seed(settings.seed)
@@ -214,6 +216,11 @@ class ScholarRAG:
                     continue
                 pages = ingestor.extract(path).pages
                 chunks = chunk_document(doc.id, pages, self.settings.chunking)
+                if not chunks:
+                    # E.g. an OCR'd scan with OCR now off: keep its old chunks, don't wipe them.
+                    report.missing.append(doc.path)
+                    log.warning("rechunk_no_text", extra={"doc_id": doc.id, "path": doc.path})
+                    continue
                 self.registry.replace_chunks(doc.id, chunks)
                 report.documents += 1
                 report.chunks += len(chunks)
@@ -273,7 +280,10 @@ class ScholarRAG:
                 embedder=self.embedder,
                 llm=self._llm if same_llm else None,
                 judge_llm=self._judge_llm if same_judge else None,
-                checker=self._checker if same_checker else None,
+                # Load a shared NLI model once here rather than once per variant.
+                checker=(self.checker if same_checker and (
+                    self._checker is not None or settings.faithfulness.checker == "nli")
+                    else None),
             )
             child._index = self.index  # share the loaded index
             answerer = child.answerer() if generate else None

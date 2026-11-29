@@ -16,7 +16,12 @@ from scholarrag.ingest.bibtex import (
     parse_bibtex_file,
 )
 from scholarrag.ingest.chunking import chunk_document
-from scholarrag.ingest.ocr import OcrEngine, OcrUnavailableError, pages_needing_ocr
+from scholarrag.ingest.ocr import (
+    OcrEngine,
+    OcrUnavailableError,
+    ocr_text_usable,
+    pages_needing_ocr,
+)
 from scholarrag.ingest.pdf import (
     ExtractedPDF,
     clean_text,
@@ -91,7 +96,7 @@ def extract_document(path: Path, ocr: OcrEngine | None = None) -> ExtractedPDF:
         return extracted
     for i, raw in texts.items():
         text = clean_text(raw)
-        if text:
+        if ocr_text_usable(text):
             extracted.pages[i] = text
             extracted.ocr_pages.append(i)
     extracted.ocr_pages.sort()

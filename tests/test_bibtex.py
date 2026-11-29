@@ -474,3 +474,60 @@ def test_api_upload_pdf_result_has_empty_bib_fields(client: TestClient, tmp_path
         body = client.post("/documents", files={"file": ("solo.pdf", f)}).json()
     assert body["status"] == "indexed"
     assert (body["bib_linked"], body["bib_unmatched"]) == ({}, [])
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (r"\cite{x}", "x"),
+        (r"$\chi^2$", r"$\chi^2$"),
+        (r"\url{a}", "a"),
+        (r"\cdot", r"\cdot"),
+        (r"\c{c}", "ç"),
+        (r"\c c", "ç"),
+        (r"\v{s}", "š"),
+        (r"\H{o}", "ő"),
+        (r"\"{o}", "ö"),
+        (r"\'e", "é"),
+    ],
+)
+def test_latex_to_unicode_command_vs_accent(raw: str, expected: str) -> None:
+    assert latex_to_unicode(raw) == expected
+
+
+def test_split_authors_protects_braced_and_handles_accents() -> None:
+    from scholarrag.ingest.bibtex import _split_authors
+
+    raw = '{Barnes and Noble} and Doe, J and M{\\"u}ller, Hans'
+    assert _split_authors(raw) == ("Barnes and Noble", "J Doe", "Hans Müller")
+
+
+def test_parse_bibtex_identifier_fields_keep_double_dash() -> None:
+    entry = parse_bibtex(
+        "@article{k, title={A--B}, doi={10.1/A--B}, url={http://x.org/a--b}, eprint={1--2}}"
+    )[0]
+    assert entry.doi == "10.1/a--b"
+    assert entry.fields["url"] == "http://x.org/a--b"
+    assert entry.fields["eprint"] == "1--2"
+    assert entry.fields["title"] == "A\u2013B"
+
+
+def test_parse_bibtex_malformed_input_is_linear_time() -> None:
+    """Unterminated values used to rescan to EOF per entry: 80 KB took >25 s (security review)."""
+    import time
+
+    from scholarrag.ingest.bibtex import parse_bibtex
+
+    for text in ("@a{k,t={" * 50_000, "@a{k,t={\n" * 50_000):
+        start = time.perf_counter()
+        assert parse_bibtex(text) == []
+        assert time.perf_counter() - start < 5.0
+
+
+def test_parse_bibtex_malformed_entry_keeps_neighbours() -> None:
+    from scholarrag.ingest.bibtex import parse_bibtex
+
+    text = ("@article{a, title={Good one}, author={Doe, J}}\n"
+            "@article{bad, title={never closed\n"
+            "@article{b, title={Second {nested} good}, year=2020}\n")
+    assert [e.key for e in parse_bibtex(text)] == ["a", "b"]

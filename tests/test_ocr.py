@@ -14,6 +14,7 @@ from scholarrag.ingest.ocr import (
     MIN_PAGE_CHARS,
     OcrUnavailableError,
     TesseractOcr,
+    ocr_text_usable,
     pages_needing_ocr,
 )
 from scholarrag.ingest.pipeline import Ingestor, extract_document
@@ -63,13 +64,14 @@ def test_pages_needing_ocr_ignores_whitespace_when_counting() -> None:
 
 def test_extract_document_fills_only_empty_pages(tmp_path: Path) -> None:
     pdf = make_pdf(tmp_path / "mixed.pdf", [LONG_TEXT, "", LONG_TEXT, ""])
-    ocr = FakeOcr({1: "ocr page two text", 3: "ocr page four text"})
+    ocr = FakeOcr({1: "recognised text on page two of the scan",
+                   3: "recognised text on page four of the scan"})
     ext = extract_document(pdf, ocr)
     assert ocr.calls == [(pdf, [1, 3])]
     assert ext.pages[0] == LONG_TEXT
     assert ext.pages[2] == LONG_TEXT
-    assert ext.pages[1] == "ocr page two text"
-    assert ext.pages[3] == "ocr page four text"
+    assert ext.pages[1] == "recognised text on page two of the scan"
+    assert ext.pages[3] == "recognised text on page four of the scan"
     assert ext.ocr_pages == [1, 3]
 
 
@@ -77,7 +79,7 @@ def test_extract_document_ocr_pages_sorted_zero_based(tmp_path: Path) -> None:
     pdf = make_pdf(tmp_path / "s.pdf", ["", LONG_TEXT, "", ""])
 
     def reversed_engine(path: Path, pages: Sequence[int]) -> dict[int, str]:
-        return {i: f"text {i}" for i in sorted(pages, reverse=True)}
+        return {i: f"recognised text on scanned page {i}" for i in sorted(pages, reverse=True)}
 
     assert extract_document(pdf, reversed_engine).ocr_pages == [0, 2, 3]
 
@@ -249,3 +251,89 @@ def test_service_builds_tesseract_when_enabled(settings: Settings) -> None:
 
 def test_service_has_no_ocr_by_default(settings: Settings) -> None:
     assert _service(settings).ocr is None
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", False),
+        ("short", False),
+        (r"#@!$%^&*()_+{}|:<>?~`-=[]\;',./" * 3, False),
+        ("This is a perfectly normal sentence recognised from a scanned page.", True),
+    ],
+)
+def test_ocr_text_usable(text: str, expected: bool) -> None:
+    assert ocr_text_usable(text) is expected
+
+
+def test_extract_document_ignores_unusable_ocr_output(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "noise.pdf", ["", LONG_TEXT])
+    ext = extract_document(pdf, FakeOcr({0: "#@!$%^&*()_+{}|:<>?~" * 5}))
+    assert ext.pages[0] == ""
+    assert ext.ocr_pages == []
+
+
+def test_tesseract_call_keeps_other_pages_when_one_render_fails(tmp_path: Path) -> None:
+    class _Image:
+        def __init__(self, i: int) -> None:
+            self.i = i
+
+    class _Bitmap:
+        def __init__(self, i: int) -> None:
+            self.i = i
+
+        def to_pil(self) -> _Image:
+            return _Image(self.i)
+
+    class _Page:
+        def __init__(self, i: int) -> None:
+            self.i = i
+
+        def get_size(self) -> tuple[float, float]:
+            return (612.0, 792.0)  # US Letter, in points
+
+        def close(self) -> None:
+            pass
+
+        def render(self, scale: float) -> _Bitmap:
+            if self.i == 1:
+                raise RuntimeError("render failed")
+            return _Bitmap(self.i)
+
+    class _Doc:
+        def __init__(self, path: str) -> None:
+            self.closed = False
+
+        def __getitem__(self, i: int) -> _Page:
+            return _Page(i)
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _Pdfium:
+        PdfDocument = _Doc
+
+    class _Tess:
+        def image_to_string(self, image: _Image, lang: str, timeout: float = 0) -> str:
+            return f"text {image.i} {lang}"
+
+    ocr = TesseractOcr(language="eng")
+    ocr._pdfium, ocr._tesseract = _Pdfium(), _Tess()
+    assert ocr(tmp_path / "x.pdf", [0, 1, 2]) == {0: "text 0 eng", 2: "text 2 eng"}
+
+
+def test_service_rechunk_keeps_old_chunks_when_extraction_yields_no_text(
+    settings: Settings, tmp_path: Path
+) -> None:
+    scanned = make_pdf(tmp_path / "scan.pdf", [""])
+    normal = make_pdf(tmp_path / "normal.pdf", [LONG_TEXT * 2])
+    svc = _service(settings, ocr=FakeOcr({0: OCR_BODY}))
+    svc.ingest(paths=[scanned, normal])
+    docs = {Path(d.path).name: d.id for d in svc.registry.list_documents()}
+    before = [c.id for c in svc.registry.chunks_for(docs["scan.pdf"])]
+    assert before
+    svc.ocr = None
+    report = svc.rechunk()
+    assert report.missing == [str(scanned)]
+    assert report.documents == 1
+    assert [c.id for c in svc.registry.chunks_for(docs["scan.pdf"])] == before

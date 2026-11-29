@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -27,6 +27,7 @@ from scholarrag.service import ScholarRAG
 
 log = get_logger("api")
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_BIB_BYTES = 5 * 1024 * 1024  # a .bib is text; anything bigger is a mistake or abuse
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -50,7 +51,8 @@ class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     year: int | None = Field(default=None, ge=1000, le=3000)
     tags: list[str] | None = None
-    authors: list[str] | None = None
+    authors: list[Annotated[str, Field(max_length=200)]] | None = Field(
+        default=None, max_length=200)
     venue: str | None = Field(default=None, max_length=500)
     doi: str | None = Field(default=None, max_length=200)
 
@@ -105,12 +107,15 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "file too large")
         digest = hashlib.sha256(data).hexdigest()
+        if is_bib and len(data) > MAX_BIB_BYTES:
+            raise HTTPException(413, ".bib file too large")
         if is_bib:
             # Kept next to the papers so a later `scholarrag ingest <raw_dir>` relinks too.
             raw_dir = svc.settings.paths.raw_dir
             raw_dir.mkdir(parents=True, exist_ok=True)
             target = raw_dir / f"{digest[:8]}_{_SAFE_NAME.sub('_', Path(name).name)[-120:]}"
-            target.write_bytes(data)
+            if not target.exists():  # same content re-uploaded: don't store another copy
+                target.write_bytes(data)
             report = await run_in_threadpool(svc.link_bibtex, [target])
             return UploadResult(status="linked", bib_linked=report.bib_linked,
                                 bib_unmatched=report.bib_unmatched)

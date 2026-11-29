@@ -17,6 +17,8 @@ log = get_logger("ocr")
 
 # A page with fewer non-space characters than this is treated as having no text layer.
 MIN_PAGE_CHARS = 20
+# Longest rendered side in pixels: a huge /MediaBox at 200+ dpi would otherwise need GBs.
+MAX_RENDER_PX = 8000
 
 
 class OcrUnavailableError(RuntimeError):
@@ -29,6 +31,14 @@ class OcrEngine(Protocol):
         ...
 
 
+def ocr_text_usable(text: str) -> bool:
+    """Reject OCR noise from figure-only or blank pages: too short, or mostly non-letters."""
+    chars = "".join(text.split())
+    if len(chars) < MIN_PAGE_CHARS:
+        return False
+    return sum(c.isalpha() for c in chars) / len(chars) >= 0.5
+
+
 def pages_needing_ocr(pages: Sequence[str]) -> list[int]:
     return [i for i, p in enumerate(pages) if len("".join(p.split())) < MIN_PAGE_CHARS]
 
@@ -36,9 +46,12 @@ def pages_needing_ocr(pages: Sequence[str]) -> list[int]:
 class TesseractOcr:
     """Render pages with pypdfium2 and read them with Tesseract (via pytesseract)."""
 
-    def __init__(self, language: str = "eng", dpi: int = 200) -> None:
+    def __init__(self, language: str = "eng", dpi: int = 200, *, max_pages: int = 200,
+                 timeout_s: float = 60.0) -> None:
         self.language = language
         self.dpi = dpi
+        self.max_pages = max_pages  # per document; the rest stay without text
+        self.timeout_s = timeout_s  # per page, passed to Tesseract
         self._pdfium: Any = None
         self._tesseract: Any = None
 
@@ -63,12 +76,27 @@ class TesseractOcr:
 
     def __call__(self, path: Path, pages: Sequence[int]) -> dict[int, str]:
         self._load()
+        if len(pages) > self.max_pages:
+            log.warning("ocr_page_cap", extra={"path": str(path), "pages": len(pages),
+                                               "max_pages": self.max_pages})
+            pages = pages[: self.max_pages]
         out: dict[int, str] = {}
         pdf = self._pdfium.PdfDocument(str(path))
         try:
             for i in pages:
-                image = pdf[i].render(scale=self.dpi / 72).to_pil()
-                out[i] = str(self._tesseract.image_to_string(image, lang=self.language))
+                try:
+                    page = pdf[i]
+                    try:
+                        width, height = page.get_size()
+                        scale = min(self.dpi / 72, MAX_RENDER_PX / max(width, height, 1.0))
+                        image = page.render(scale=scale).to_pil()
+                    finally:
+                        page.close()
+                    out[i] = str(self._tesseract.image_to_string(
+                        image, lang=self.language, timeout=self.timeout_s))
+                except Exception as exc:  # one bad page should not cost the others
+                    log.warning("ocr_page_failed", extra={"path": str(path), "page": i + 1,
+                                                          "error": str(exc)})
         finally:
             pdf.close()
         return out

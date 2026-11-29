@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sys
 import types
 from collections.abc import Callable, Sequence
@@ -162,7 +163,7 @@ class _FakeEncoder:
 
     def predict(self, pairs: list[tuple[str, str]], **kw: Any) -> list[list[float]]:
         self.predict_calls.append((pairs, kw))
-        return self._probs
+        return [[math.log(p) for p in row] for row in self._probs]  # logits
 
 
 def test_cross_encoder_nli_maps_labels_and_softmax() -> None:
@@ -172,9 +173,10 @@ def test_cross_encoder_nli_maps_labels_and_softmax() -> None:
     nli._encoder = enc
     nli._labels = ["contradiction", "entailment", "neutral"]
     out = nli([("p1", "h"), ("p2", "h")])
-    assert out == [{"contradiction": 0.1, "entailment": 0.7, "neutral": 0.2},
-                   {"contradiction": 0.5, "entailment": 0.25, "neutral": 0.25}]
-    assert enc.predict_calls == [([("p1", "h"), ("p2", "h")], {"apply_softmax": True})]
+    assert out[0] == pytest.approx({"contradiction": 0.1, "entailment": 0.7, "neutral": 0.2})
+    assert out[1] == pytest.approx({"contradiction": 0.5, "entailment": 0.25, "neutral": 0.25})
+    # Softmax is applied in CrossEncoderNli, not via the library's predict() options.
+    assert enc.predict_calls == [([("p1", "h"), ("p2", "h")], {})]
 
 
 def test_cross_encoder_nli_lazy_loads_and_lowercases_labels(
@@ -192,7 +194,8 @@ def test_cross_encoder_nli_lazy_loads_and_lowercases_labels(
 
     nli = CrossEncoderNli("my/model")
     assert created == []  # nothing loaded at construction
-    assert nli([("p", "h")]) == [{"contradiction": 0.1, "entailment": 0.8, "neutral": 0.1}]
+    assert nli([("p", "h")])[0] == pytest.approx(
+        {"contradiction": 0.1, "entailment": 0.8, "neutral": 0.1})
     nli([("p", "h")])
     assert created == ["my/model"]  # loaded once
 
@@ -203,12 +206,13 @@ def test_cross_encoder_nli_falls_back_to_model_config(
         config=None,
         model=types.SimpleNamespace(config=types.SimpleNamespace(
             id2label={0: "entailment", 1: "neutral"})),
-        predict=lambda pairs, **kw: [[0.6, 0.4]],
+        predict=lambda pairs, **kw: [[math.log(0.6), math.log(0.4)]],
     )
     fake_mod = types.ModuleType("sentence_transformers")
     fake_mod.CrossEncoder = lambda model: enc  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
-    assert CrossEncoderNli()([("p", "h")]) == [{"entailment": 0.6, "neutral": 0.4}]
+    assert CrossEncoderNli()([("p", "h")])[0] == pytest.approx(
+        {"entailment": 0.6, "neutral": 0.4})
 
 
 def test_nli_judge_default_scorer_is_lazy_cross_encoder() -> None:
@@ -370,3 +374,31 @@ def test_cli_rejudge_nli_model_option_overrides_config(
     assert set(seen) == {"cli/model"}
     assert all("nli:cli/model" in i.auto_labels and "nli:cfg/model" not in i.auto_labels
                for i in load_items(path))
+
+
+def test_cross_encoder_nli_rejects_model_without_entailment_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _Config:
+        id2label = {0: "LABEL_0", 1: "LABEL_1", 2: "LABEL_2"}  # noqa: RUF012
+
+    class _Encoder:
+        config = _Config()
+
+        def __init__(self, model: str) -> None:
+            pass
+
+    fake_st = types.ModuleType("sentence_transformers")
+    fake_st.CrossEncoder = _Encoder  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_st)
+    with pytest.raises(ValueError, match="entailment"):
+        CrossEncoderNli("m")([("p", "h")])
+
+
+def test_nli_judge_skips_joined_premise_over_limit_but_scores_each() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    judge = NLIJudge("m", scorer=_const(0.9, calls))
+    big = "x" * faith.MAX_JOINED_PREMISE_CHARS
+    chunks = [_chunk(1, big), _chunk(2, "short")]
+    judge.label([Claim(text="claim", citations=[1, 2])], chunks)
+    assert calls == [[(big, "claim"), ("short", "claim")]]

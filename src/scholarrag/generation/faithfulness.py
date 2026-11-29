@@ -12,6 +12,8 @@ import re
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
+import numpy as np
+
 from scholarrag.generation.llm import LLM
 from scholarrag.models import Claim, ClaimLabel, RetrievedChunk
 
@@ -76,6 +78,15 @@ class LLMJudge:
 NliScorer = Callable[[Sequence[tuple[str, str]]], list[dict[str, float]]]
 
 DEFAULT_NLI_MODEL = "cross-encoder/nli-deberta-v3-xsmall"
+# NLI cross-encoders read at most 512 tokens (premise + claim). Default chunks are ~800 chars
+# (~200 tokens), so a joined premise over this many chars would be cut off silently.
+MAX_JOINED_PREMISE_CHARS = 1600
+
+
+def _softmax(logits: Any) -> Any:
+    z = np.asarray(logits, dtype=np.float64)
+    z = np.exp(z - z.max(axis=1, keepdims=True))
+    return z / z.sum(axis=1, keepdims=True)
 
 
 class CrossEncoderNli:
@@ -93,8 +104,15 @@ class CrossEncoderNli:
             self._encoder = CrossEncoder(self.model)
             config = getattr(self._encoder, "config", None) or self._encoder.model.config
             id2label = config.id2label
-            self._labels = [str(id2label[i]).lower() for i in range(len(id2label))]
-        probs = self._encoder.predict(list(pairs), apply_softmax=True)
+            labels = [str(id2label[i]).lower() for i in range(len(id2label))]
+            if "entailment" not in labels:
+                # Otherwise every claim would quietly come out `unsupported`.
+                raise ValueError(f"{self.model} is not an NLI model with an 'entailment' "
+                                 f"label (labels: {labels})")
+            self._labels = labels
+        # Softmax here rather than via predict(apply_softmax=...), whose name and default
+        # activation have changed across sentence-transformers releases.
+        probs = _softmax(self._encoder.predict(list(pairs)))
         return [
             {label: float(p) for label, p in zip(self._labels, row, strict=True)}
             for row in probs
@@ -105,7 +123,8 @@ class NLIJudge:
     """Label claims by the entailment probability of the claim given its cited passages.
 
     Each cited passage is scored on its own, and, when a claim cites several, their
-    concatenation too (a claim can need two passages together); the best entailment
+    concatenation too (a claim can need two passages together) as long as it fits the
+    model's input (`MAX_JOINED_PREMISE_CHARS`); the best entailment
     probability decides: >= `supported` is supported, >= `partial` partially_supported,
     otherwise unsupported. No LLM call, so it is cheap enough to run on every answer.
     """
@@ -127,8 +146,9 @@ class NLIJudge:
                 out.append(claim.model_copy(update={"label": "no_citation"}))
                 continue
             premises = [c.text for c in cited]
-            if len(premises) > 1:
-                premises.append("\n\n".join(premises))
+            joined = "\n\n".join(premises)
+            if len(premises) > 1 and len(joined) <= MAX_JOINED_PREMISE_CHARS:
+                premises.append(joined)
             probs = self.scorer([(p, claim.text) for p in premises])
             entail = max(row.get("entailment", 0.0) for row in probs)
             label: ClaimLabel = (

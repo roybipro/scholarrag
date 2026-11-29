@@ -111,6 +111,8 @@ class OcrConfig(BaseModel):
     enabled: bool = False
     language: str = "eng"  # Tesseract language code(s), e.g. "eng+deu"
     dpi: int = Field(default=200, ge=72, le=600)
+    max_pages: int = Field(default=200, ge=1)  # pages OCR'd per document
+    timeout_s: float = Field(default=60.0, gt=0)  # per page
 
 
 class ApiConfig(BaseModel):

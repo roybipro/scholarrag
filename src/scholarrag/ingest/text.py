@@ -26,12 +26,18 @@ def _read(path: Path) -> str:
 # --- Markdown ----------------------------------------------------------------------------
 
 _FRONT_MATTER = re.compile(r"\A---\n(.*?)\n(?:---|\.\.\.)\n", re.S)
-_MD_HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$", re.M)
-_MD_IMAGE = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
-_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_MD_EMPHASIS = re.compile(r"(\*\*|__|\*|_|`)(?=\S)(.+?)(?<=\S)\1")
+_MD_HEADING = re.compile(r"^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$", re.M)  # "C#" keeps its #
+# Bounded lengths keep a hostile line of "[" or "<" from making these regexes quadratic.
+_MD_URL = r"\((?:[^()\n]|\([^()\n]{0,200}\)){0,2000}\)"  # one level of (...) in a URL
+_MD_IMAGE = re.compile(r"!\[([^\[\]\n]{0,500})\]" + _MD_URL)
+_MD_LINK = re.compile(r"\[([^\[\]\n]{1,500})\]" + _MD_URL)
+_MD_EMPHASIS = re.compile(r"(\*\*|\*|`)(?=\S)(.{1,1000}?)(?<=\S)\1")
+# Underscore emphasis only at word edges, so foo_bar_baz stays intact.
+_MD_UNDERSCORE = re.compile(r"(?<!\w)(__|_)(?=\S)(.{1,1000}?)(?<=\S)\1(?!\w)")
+_MD_FENCED_BLOCK = re.compile(r"^(```|~~~)[^\n]*\n(.*?)^\1[^\n]*$", re.M | re.S)
+_FENCE_SLOT = re.compile(r"\x00(\d+)\x00")
 _MD_FENCE = re.compile(r"^(```|~~~).*$", re.M)
-_MD_HTML = re.compile(r"<[^>\n]+>")
+_MD_HTML = re.compile(r"<[^<>\n]{1,500}>")
 
 
 def _front_matter(text: str) -> tuple[dict[str, str], str]:
@@ -53,6 +59,14 @@ def markdown_to_text(text: str) -> tuple[str, str | None, int | None]:
     year_src = meta.get("year") or meta.get("date") or ""
     m = _YEAR.search(year_src)
     year = int(m.group(0)) if m else None
+    # Code blocks are kept verbatim and never read as headings ("# comment" in a shell block).
+    blocks: list[str] = []
+
+    def stash(m: re.Match[str]) -> str:
+        blocks.append(m.group(2))
+        return f"\x00{len(blocks) - 1}\x00"
+
+    body = _MD_FENCED_BLOCK.sub(stash, body)
     if title is None:
         h = _MD_HEADING.search(body)
         if h and len(h.group(1)) == 1:
@@ -62,7 +76,9 @@ def markdown_to_text(text: str) -> tuple[str, str | None, int | None]:
     body = _MD_IMAGE.sub(r"\1", body)
     body = _MD_LINK.sub(r"\1", body)
     body = _MD_EMPHASIS.sub(r"\2", body)
+    body = _MD_UNDERSCORE.sub(r"\2", body)
     body = _MD_HTML.sub("", body)
+    body = _FENCE_SLOT.sub(lambda m: blocks[int(m.group(1))], body)
     return body, title, year
 
 
@@ -90,6 +106,7 @@ _TEX_ESCAPES = {r"\%": "%", r"\&": "&", r"\_": "_", r"\#": "#", r"\$": "$", "~":
 
 
 def _strip_inline(text: str) -> str:
+    text = text.replace("\\\\", "\n")  # line break first, so "a\\\\b" keeps the b
     text = _TEX_DROP_ARG.sub("", text)
     # Unwrap nested formatting (\textbf{\emph{x}}) from the inside out.
     for _ in range(5):
