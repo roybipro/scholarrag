@@ -12,6 +12,10 @@ export interface DocumentInfo {
   status: "indexed" | "no_text_layer" | "failed";
   num_pages: number;
   num_chunks: number;
+  authors: string[];
+  venue: string | null;
+  doi: string | null;
+  bibtex_key: string | null;
 }
 
 export interface Chunk {
@@ -128,7 +132,7 @@ const json = (body: unknown): RequestInit => ({
 export const api = {
   health: () => request<{ status: string; version: string }>("/health"),
   documents: () => request<DocumentInfo[]>("/documents"),
-  updateDocument: (id: string, patch: Partial<Pick<DocumentInfo, "title" | "year" | "tags">>) =>
+  updateDocument: (id: string, patch: Partial<Pick<DocumentInfo, "title" | "year" | "tags" | "authors" | "venue" | "doi">>) =>
     request<DocumentInfo>(`/documents/${encodeURIComponent(id)}`, { method: "PATCH", ...json(patch) }),
   deleteDocument: (id: string) =>
     request<{ deleted: string }>(`/documents/${encodeURIComponent(id)}`, { method: "DELETE" }),

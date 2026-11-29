@@ -6,7 +6,18 @@ import json
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
-from sqlalchemy import ForeignKey, Integer, String, Text, create_engine, delete, func, select
+from sqlalchemy import (
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    create_engine,
+    delete,
+    func,
+    inspect,
+    select,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from scholarrag.models import Chunk, DocStatus, DocumentInfo
@@ -27,6 +38,20 @@ class DocumentRow(Base):
     tags: Mapped[str] = mapped_column(Text, default="[]")
     status: Mapped[str] = mapped_column(String(32), default="indexed")
     num_pages: Mapped[int] = mapped_column(Integer, default=0)
+    authors: Mapped[str] = mapped_column(Text, default="[]")
+    venue: Mapped[str | None] = mapped_column(Text, nullable=True)
+    doi: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bibtex_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+# Columns added after v0.1, with the SQL type and default used to add them to an existing
+# database. create_all() only creates missing tables, never missing columns.
+_ADDED_DOCUMENT_COLUMNS = {
+    "authors": "TEXT NOT NULL DEFAULT '[]'",
+    "venue": "TEXT",
+    "doi": "TEXT",
+    "bibtex_key": "TEXT",
+}
 
 
 class ChunkRow(Base):
@@ -61,10 +86,20 @@ class Registry:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(f"sqlite:///{db_path}", future=True)
         Base.metadata.create_all(self.engine)
+        self._migrate()
         self._session = sessionmaker(self.engine, expire_on_commit=False)
 
     def _s(self) -> Session:
         return self._session()
+
+    def _migrate(self) -> None:
+        """Add columns that newer versions introduced to an older `documents` table."""
+        existing = {c["name"] for c in inspect(self.engine).get_columns("documents")}
+        missing = {k: v for k, v in _ADDED_DOCUMENT_COLUMNS.items() if k not in existing}
+        if missing:
+            with self.engine.begin() as conn:
+                for name, ddl in missing.items():
+                    conn.execute(text(f"ALTER TABLE documents ADD COLUMN {name} {ddl}"))
 
     # documents -----------------------------------------------------------
     def has_hash(self, file_hash: str) -> bool:
@@ -84,6 +119,10 @@ class Registry:
                     tags=json.dumps(doc.tags),
                     status=doc.status,
                     num_pages=doc.num_pages,
+                    authors=json.dumps(doc.authors),
+                    venue=doc.venue,
+                    doi=doc.doi,
+                    bibtex_key=doc.bibtex_key,
                 )
             )
             start = (s.scalar(select(func.max(ChunkRow.seq))) or 0) + 1
@@ -111,7 +150,12 @@ class Registry:
         title: str | None = None,
         year: int | None = None,
         tags: list[str] | None = None,
+        authors: list[str] | None = None,
+        venue: str | None = None,
+        doi: str | None = None,
+        bibtex_key: str | None = None,
     ) -> DocumentInfo | None:
+        """Set the given fields; `None` leaves a field unchanged."""
         with self._s() as s, s.begin():
             row = s.get(DocumentRow, doc_id)
             if row is None:
@@ -122,6 +166,14 @@ class Registry:
                 row.year = year
             if tags is not None:
                 row.tags = json.dumps(tags)
+            if authors is not None:
+                row.authors = json.dumps(authors)
+            if venue is not None:
+                row.venue = venue
+            if doi is not None:
+                row.doi = doi
+            if bibtex_key is not None:
+                row.bibtex_key = bibtex_key
         return self.get_document(doc_id)
 
     def delete_document(self, doc_id: str) -> list[str]:
@@ -171,6 +223,10 @@ class Registry:
             status=status,
             num_pages=row.num_pages,
             num_chunks=num_chunks,
+            authors=json.loads(row.authors or "[]"),
+            venue=row.venue,
+            doi=row.doi,
+            bibtex_key=row.bibtex_key,
         )
 
     # chunks --------------------------------------------------------------

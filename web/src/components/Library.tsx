@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DocumentInfo } from "@/lib/api";
+import { doiUrl, formatAuthors, formatVenue } from "@/lib/docs";
 
 const STATUS_TEXT: Record<DocumentInfo["status"], string> = {
   indexed: "Searchable",
@@ -50,6 +51,10 @@ function Row({ doc, onChanged, onDeleted }: { doc: DocumentInfo; onChanged: (d: 
     }
   }
 
+  const authors = formatAuthors(doc.authors ?? []);
+  const venue = formatVenue(doc.venue ?? null, null);  // year has its own column
+  const doi = doiUrl(doc.doi ?? null);
+
   if (editing) {
     const formId = `edit-${doc.id}`;
     return (
@@ -84,6 +89,16 @@ function Row({ doc, onChanged, onDeleted }: { doc: DocumentInfo; onChanged: (d: 
         <a href={api.pdfUrl(doc.id)} target="_blank" rel="noreferrer" className="doc-title">
           {doc.title}
         </a>
+        {(authors || venue || doi) && (
+          <span className="doc-byline">
+            {authors && <span>{authors}</span>}
+            {venue && <span>{venue}</span>}
+            {doi && (
+              <a href={doi} target="_blank" rel="noreferrer">DOI: {doc.doi}</a>
+            )}
+          </span>
+        )}
+        {doc.bibtex_key && <span className="doc-bibkey">BibTeX: {doc.bibtex_key}</span>}
         <span className="doc-id">{doc.id}</span>
         {error && <p className="field-error" role="alert">{error}</p>}
       </td>

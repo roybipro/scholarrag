@@ -20,6 +20,11 @@ class DocumentInfo(BaseModel):
     status: DocStatus = "indexed"
     num_pages: int = 0
     num_chunks: int = 0
+    # Bibliographic metadata, filled from a linked BibTeX entry (FR-6).
+    authors: list[str] = Field(default_factory=list)
+    venue: str | None = None
+    doi: str | None = None
+    bibtex_key: str | None = None
 
 
 class Chunk(BaseModel):

@@ -72,7 +72,8 @@ def ingest(
     tag: Annotated[list[str] | None, typer.Option("--tag", "-t", help="Tag to attach.")] = None,
 ) -> None:
     """Add documents to the corpus (PDF, Markdown, TXT, LaTeX). Other files in the folder are
-    ignored. Duplicates are skipped; bad files are logged and skipped."""
+    ignored. Duplicates are skipped; bad files are logged and skipped. .bib files anywhere in
+    the folder are then linked to the new and existing papers that have no entry yet."""
     try:
         report = _service(ctx).ingest(folder, tags=tag or [])
     except (FileNotFoundError, IndexMismatchError) as exc:
@@ -86,6 +87,12 @@ def ingest(
         typer.echo(f"= duplicate  {path}")
     for path, err in report.failed.items():
         typer.secho(f"! failed     {path}: {err}", fg=typer.colors.YELLOW)
+    for doc_id, key in report.bib_linked.items():
+        typer.echo(f"@ linked     {doc_id}  <- {key}")
+    if report.bib_unmatched:
+        keys = report.bib_unmatched
+        shown = ", ".join(keys[:10]) + (f" and {len(keys) - 10} more" if len(keys) > 10 else "")
+        typer.secho(f"? no paper for BibTeX keys: {shown}", fg=typer.colors.YELLOW)
     typer.echo(json.dumps(report.summary()))
 
 
@@ -143,9 +150,16 @@ def edit(
     title: Annotated[str | None, typer.Option()] = None,
     year: Annotated[int | None, typer.Option()] = None,
     tag: Annotated[list[str] | None, typer.Option("--tag", "-t")] = None,
+    author: Annotated[list[str] | None, typer.Option(
+        "--author", "-a", help="Author name. Repeat for several; replaces the whole list.")] = None,
+    venue: Annotated[str | None, typer.Option(help="Journal, conference or publisher.")] = None,
+    doi: Annotated[str | None, typer.Option(help="DOI, stored as given.")] = None,
 ) -> None:
-    """Edit a document's title, year or tags (tags replace existing ones)."""
-    doc = _service(ctx).registry.update_document(doc_id, title=title, year=year, tags=tag)
+    """Edit a document's title, year, tags, authors, venue or DOI (repeated options such as
+    --tag and --author replace the existing list)."""
+    doc = _service(ctx).registry.update_document(
+        doc_id, title=title, year=year, tags=tag, authors=author, venue=venue, doi=doi
+    )
     if doc is None:
         _fail(f"no document {doc_id}")
         return

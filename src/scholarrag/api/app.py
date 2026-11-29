@@ -47,6 +47,9 @@ class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     year: int | None = Field(default=None, ge=1000, le=3000)
     tags: list[str] | None = None
+    authors: list[str] | None = None
+    venue: str | None = Field(default=None, max_length=500)
+    doi: str | None = Field(default=None, max_length=200)
 
 
 class ChunkContext(BaseModel):
@@ -123,7 +126,9 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
     def update_document(doc_id: str, req: DocumentUpdate) -> DocumentInfo:
         _doc(doc_id)
         tags = None if req.tags is None else sorted({t.strip() for t in req.tags if t.strip()})
+        authors = None if req.authors is None else [a.strip() for a in req.authors if a.strip()]
         updated = svc.registry.update_document(doc_id, title=req.title, year=req.year,
+                                               authors=authors, venue=req.venue, doi=req.doi,
                                                tags=tags)
         assert updated is not None
         return updated

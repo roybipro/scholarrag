@@ -1,4 +1,5 @@
-"""Folder / file ingestion: extract, dedupe by hash, chunk, register (FR-1..3, FR-7, NFR-3)."""
+"""Folder / file ingestion: extract, dedupe by hash, chunk, register, link BibTeX
+(FR-1..3, FR-6, FR-7, NFR-3)."""
 
 from __future__ import annotations
 
@@ -7,6 +8,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from scholarrag.config import ChunkingConfig
+from scholarrag.ingest.bibtex import (
+    DocCandidate,
+    find_doi,
+    link_entries,
+    normalize_doi,
+    parse_bibtex_file,
+)
 from scholarrag.ingest.chunking import chunk_document
 from scholarrag.ingest.pdf import ExtractedPDF, extract_pdf, sha256_file
 from scholarrag.ingest.text import TEXT_SUFFIXES, extract_text_file
@@ -24,6 +32,8 @@ class IngestReport:
     no_text_layer: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
     new_chunks: list[Chunk] = field(default_factory=list)
+    bib_linked: dict[str, str] = field(default_factory=dict)  # doc_id -> BibTeX key
+    bib_unmatched: list[str] = field(default_factory=list)  # BibTeX keys with no document
 
     def summary(self) -> dict[str, int]:
         return {
@@ -32,6 +42,8 @@ class IngestReport:
             "no_text_layer": len(self.no_text_layer),
             "failed": len(self.failed),
             "new_chunks": len(self.new_chunks),
+            "bib_linked": len(self.bib_linked),
+            "bib_unmatched": len(self.bib_unmatched),
         }
 
 
@@ -58,6 +70,10 @@ def find_documents(folder: Path) -> list[Path]:
     return sorted(p for p in folder.rglob("*") if p.is_file() and is_supported(p))
 
 
+def find_bibtex(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".bib")
+
+
 class Ingestor:
     def __init__(self, registry: Registry, chunking: ChunkingConfig) -> None:
         self.registry = registry
@@ -77,7 +93,53 @@ class Ingestor:
     def ingest_folder(self, folder: Path, tags: list[str] | None = None) -> IngestReport:
         if not folder.is_dir():
             raise FileNotFoundError(f"not a folder: {folder}")
-        return self.ingest_paths(find_documents(folder), tags)
+        report = self.ingest_paths(find_documents(folder), tags)
+        bib_files = find_bibtex(folder)
+        if bib_files:
+            self.link_bibtex(bib_files, report)
+        return report
+
+    def link_bibtex(self, bib_files: Iterable[Path], report: IngestReport | None = None
+                    ) -> IngestReport:
+        """Link BibTeX entries to documents that have no entry yet (FR-6).
+
+        A linked document takes the entry's title, year, authors, venue and DOI. Documents
+        already linked keep their metadata, so manual edits made after linking survive a
+        re-ingest. DOIs are looked up in each document's first-page text.
+        """
+        report = report or IngestReport()
+        entries = []
+        for path in bib_files:
+            try:
+                entries.extend(parse_bibtex_file(path))
+            except OSError as exc:
+                report.failed[str(path)] = f"{type(exc).__name__}: {exc}"
+        docs = [d for d in self.registry.list_documents() if d.bibtex_key is None]
+        candidates = [
+            # DOIs typed by hand are stored as given; compare them in normalised form.
+            DocCandidate(d.id, d.title, normalize_doi(d.doi) or self._first_page_doi(d.id))
+            for d in docs
+        ]
+        result = link_entries(entries, candidates)
+        doi_found = {c.doc_id: c.doi for c in candidates}
+        for doc_id, e in result.links.items():
+            self.registry.update_document(
+                doc_id, title=e.title, year=e.year, authors=list(e.authors) or None,
+                venue=e.venue, doi=e.doi or doi_found.get(doc_id), bibtex_key=e.key,
+            )
+            report.bib_linked[doc_id] = e.key
+            log.info("bib_linked", extra={"doc_id": doc_id, "key": e.key,
+                                          "how": result.how[doc_id]})
+        linked_keys = set(report.bib_linked.values())
+        already = {d.bibtex_key for d in self.registry.list_documents()} - {None}
+        report.bib_unmatched.extend(
+            e.key for e in result.unmatched if e.key not in linked_keys | already
+        )
+        return report
+
+    def _first_page_doi(self, doc_id: str) -> str | None:
+        text = " ".join(c.text for c in self.registry.chunks_for(doc_id) if c.page == 1)
+        return find_doi(text)
 
     def _ingest_one(self, path: Path, tags: list[str], report: IngestReport) -> None:
         file_hash = sha256_file(path)

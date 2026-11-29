@@ -42,6 +42,7 @@ cp ~/papers/*.pdf data/raw/
 scholarrag ingest data/raw/ --tag thesis        # idempotent; duplicates & bad files are skipped
 scholarrag docs                                  # list doc IDs, years, tags
 scholarrag edit d_3f2a9c1b7e44 --year 2023 -t rag -t hallucination
+scholarrag edit d_3f2a9c1b7e44 -a "Jane Doe" -a "John Smith" --venue "Journal of Examples" --doi 10.1000/xyz123
 
 scholarrag ask "Does hybrid retrieval improve recall over dense retrieval?"
 scholarrag ask "..." --mode hybrid --tag rag -k 8 --json
@@ -58,6 +59,20 @@ Markdown takes the title from front matter `title:` or the first `# ` heading, a
 from `year:` or `date:`. LaTeX takes the title from `\title` and the year from `\date`, and
 `\section` / `\subsection` become numbered headings. This is a light regex conversion, not a
 full TeX parser: macros you define yourself are dropped.
+
+BibTeX: put `.bib` files anywhere under the folder you pass to `scholarrag ingest`. After the
+papers are added, each entry is linked to a paper that has no entry yet (FR-6). Matching tries
+the DOI first (the entry's DOI against a DOI found in the paper's first-page text), then the
+normalised title, then a close title match (similarity of at least 0.92; titles under 12
+characters only match exactly). One entry goes to at most one paper and the reverse. A linked
+paper takes the entry's title, year, authors, venue (`journal`, `booktitle` or `publisher`, or
+`arXiv`) and DOI, and records the BibTeX key; each link is printed as `@ linked <doc_id> <- <key>`.
+Entries that match no paper are listed on a `? no paper for BibTeX keys` line. Papers already
+linked are not relinked on later ingests, so manual edits survive. Use `edit` to correct
+metadata by hand: `--author` (repeatable) replaces the whole author list, and `--venue` and
+`--doi` set those fields. Existing databases gain the new columns automatically on first open.
+The parser covers the BibTeX that reference managers export; `@string` macros are skipped, not
+expanded.
 
 ### Web UI (M6)
 

@@ -684,6 +684,22 @@ td.num {
   margin-top: 0.15rem;
 }
 
+.doc-byline,
+.doc-bibkey {
+  display: block;
+  color: var(--pencil);
+  font-size: var(--step--1);
+  margin-top: 0.15rem;
+}
+
+.doc-byline > * + *::before {
+  content: " \00b7 ";
+}
+
+.doc-byline > a {
+  color: inherit;
+}
+
 td[data-status="no_text_layer"],
 td[data-status="failed"] {
   color: var(--proof);
