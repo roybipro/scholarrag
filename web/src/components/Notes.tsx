@@ -81,7 +81,7 @@ function Note({
           {open ? "Hide surrounding text" : "Show surrounding text"}
         </button>
         <a href={api.pdfUrl(chunk.doc_id, chunk.page)} target="_blank" rel="noreferrer">
-          Open PDF at page {chunk.page}
+          Open source at page {chunk.page}
         </a>
       </p>
     </article>

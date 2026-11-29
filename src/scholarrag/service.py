@@ -17,8 +17,8 @@ from scholarrag.generation.answerer import Answerer, StreamEvent
 from scholarrag.generation.faithfulness import LLMJudge
 from scholarrag.generation.llm import LLM, build_llm
 from scholarrag.ingest.chunking import chunk_document
-from scholarrag.ingest.pdf import extract_pdf, sha256_file
-from scholarrag.ingest.pipeline import Ingestor, IngestReport
+from scholarrag.ingest.pdf import sha256_file
+from scholarrag.ingest.pipeline import Ingestor, IngestReport, extract_document
 from scholarrag.logs import get_logger
 from scholarrag.models import Chunk, Filters, QueryResponse
 from scholarrag.retrieval.embedder import Embedder, build_embedder
@@ -33,7 +33,7 @@ log = get_logger("service")
 class RechunkReport:
     documents: int = 0
     chunks: int = 0
-    missing: list[str] = field(default_factory=list)  # source PDF moved or changed
+    missing: list[str] = field(default_factory=list)  # source file moved or changed
 
 
 class ScholarRAG:
@@ -186,7 +186,8 @@ class ScholarRAG:
                     log.warning("rechunk_missing_file", extra={"doc_id": doc.id,
                                                                "path": doc.path})
                     continue
-                chunks = chunk_document(doc.id, extract_pdf(path).pages, self.settings.chunking)
+                pages = extract_document(path).pages
+                chunks = chunk_document(doc.id, pages, self.settings.chunking)
                 self.registry.replace_chunks(doc.id, chunks)
                 report.documents += 1
                 report.chunks += len(chunks)

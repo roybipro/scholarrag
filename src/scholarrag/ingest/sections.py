@@ -1,6 +1,6 @@
 """Section heading detection for research papers (FR-4).
 
-Heuristic and layout-free: works on the cleaned per-page text from `pdf.extract_pdf`.
+Heuristic and layout-free: works on the cleaned per-page text from `pipeline.extract_document`.
 A line is a heading when it is short and either
   * a known unnumbered heading ("Abstract", "References", "Acknowledgments", ...), or
   * numbered ("3 Method", "3.2 Training details", "IV. RESULTS") with numbering that
