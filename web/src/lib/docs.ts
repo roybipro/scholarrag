@@ -20,6 +20,11 @@ export function doiUrl(doi: string | null): string | null {
   return d ? `https://doi.org/${encodeURI(d)}` : null;
 }
 
+/** Success line for an indexed upload; notes when OCR was used to read the text. */
+export function indexedMessage(numChunks: number, ocr?: boolean): string {
+  return `Added, ${numChunks} passages indexed${ocr ? " (text read with OCR)" : ""}`;
+}
+
 export const MAX_LISTED_KEYS = 5;
 
 /** Outcome line for a .bib upload, e.g. "Linked 3 papers from refs.bib. No paper for 2 entries: a, b". */

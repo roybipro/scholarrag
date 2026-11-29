@@ -35,6 +35,13 @@ ollama pull llama3.1:8b
 
 The first run downloads the embedding model `BAAI/bge-small-en-v1.5` (~130 MB).
 
+Optional, for scanned PDFs (OCR, see Usage):
+
+```bash
+pip install -e ".[ocr]"    # pypdfium2 + pytesseract
+brew install tesseract     # or: apt install tesseract-ocr (the binary must be on PATH)
+```
+
 ## Usage
 
 ```bash
@@ -74,6 +81,15 @@ metadata by hand: `--author` (repeatable) replaces the whole author list, and `-
 `--doi` set those fields. Existing databases gain the new columns automatically on first open.
 The parser covers the BibTeX that reference managers export; `@string` macros are skipped, not
 expanded.
+
+OCR (FR-5): PDF pages with no text layer are read with Tesseract when `ocr.enabled` is `true`
+(or `SCHOLARRAG_OCR__ENABLED=true`). Only pages with fewer than 20 non-space characters are
+OCR'd; the other pages keep their text. `ocr.language` takes Tesseract codes (default `eng`,
+e.g. `eng+deu`) and `ocr.dpi` sets the render resolution (default `200`, 72–600). If OCR is off,
+scanned PDFs are kept and flagged `no_text_layer`. If it is on but the `ocr` extra or the
+Tesseract binary is missing, one warning is logged per ingest run and the same fallback applies.
+The ingest summary gains an `ocr_used` count (documents with at least one OCR'd page), and web
+uploads note when a paper's text came from OCR.
 
 ### Web UI (M6)
 

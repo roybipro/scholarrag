@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+import builtins
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scholarrag.config import ChunkingConfig, Settings
+from scholarrag.generation.llm import FakeLLM
+from scholarrag.ingest.ocr import (
+    MIN_PAGE_CHARS,
+    OcrUnavailableError,
+    TesseractOcr,
+    pages_needing_ocr,
+)
+from scholarrag.ingest.pipeline import Ingestor, extract_document
+from scholarrag.retrieval.embedder import HashEmbedder
+from scholarrag.service import ScholarRAG
+from scholarrag.storage.registry import Registry
+from tests.conftest import make_pdf
+
+# clean_text flattens newlines, so a one-line body is what yields a clean title guess.
+OCR_BODY = "Scanned Study of Optical Character Recognition Methods"
+LONG_TEXT = "A page with a real text layer that is comfortably long enough to keep."
+
+
+class FakeOcr:
+    def __init__(self, texts: dict[int, str]) -> None:
+        self.texts = texts
+        self.calls: list[tuple[Path, list[int]]] = []
+
+    def __call__(self, path: Path, pages: Sequence[int]) -> dict[int, str]:
+        self.calls.append((path, list(pages)))
+        return {i: self.texts[i] for i in pages if i in self.texts}
+
+
+def _boom(path: Path, pages: Sequence[int]) -> dict[int, str]:
+    raise RuntimeError("render failed")
+
+
+def _unavailable(path: Path, pages: Sequence[int]) -> dict[int, str]:
+    raise OcrUnavailableError("no tesseract")
+
+
+def _ingestor(tmp_path: Path, ocr: Any) -> Ingestor:
+    return Ingestor(Registry(tmp_path / "ocr.db"), ChunkingConfig(size=200, overlap=40), ocr)
+
+
+def test_pages_needing_ocr_threshold() -> None:
+    just_under = "x" * (MIN_PAGE_CHARS - 1)
+    exactly = "x" * MIN_PAGE_CHARS
+    pages = ["", "   \n\t ", just_under, exactly, LONG_TEXT]
+    assert pages_needing_ocr(pages) == [0, 1, 2]
+
+
+def test_pages_needing_ocr_ignores_whitespace_when_counting() -> None:
+    spaced = " ".join("x" * (MIN_PAGE_CHARS - 1))  # many spaces, still too few characters
+    assert pages_needing_ocr([spaced]) == [0]
+
+
+def test_extract_document_fills_only_empty_pages(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "mixed.pdf", [LONG_TEXT, "", LONG_TEXT, ""])
+    ocr = FakeOcr({1: "ocr page two text", 3: "ocr page four text"})
+    ext = extract_document(pdf, ocr)
+    assert ocr.calls == [(pdf, [1, 3])]
+    assert ext.pages[0] == LONG_TEXT
+    assert ext.pages[2] == LONG_TEXT
+    assert ext.pages[1] == "ocr page two text"
+    assert ext.pages[3] == "ocr page four text"
+    assert ext.ocr_pages == [1, 3]
+
+
+def test_extract_document_ocr_pages_sorted_zero_based(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "s.pdf", ["", LONG_TEXT, "", ""])
+
+    def reversed_engine(path: Path, pages: Sequence[int]) -> dict[int, str]:
+        return {i: f"text {i}" for i in sorted(pages, reverse=True)}
+
+    assert extract_document(pdf, reversed_engine).ocr_pages == [0, 2, 3]
+
+
+def test_extract_document_skips_engine_when_all_pages_have_text(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "full.pdf", [LONG_TEXT])
+    ocr = FakeOcr({0: "never used"})
+    ext = extract_document(pdf, ocr)
+    assert ocr.calls == []
+    assert ext.ocr_pages == []
+
+
+def test_extract_document_ignores_blank_ocr_output(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "blank.pdf", ["", LONG_TEXT])
+    ext = extract_document(pdf, FakeOcr({0: "   \n  "}))
+    assert ext.pages[0] == ""
+    assert ext.ocr_pages == []
+
+
+def test_extract_document_without_engine_leaves_scanned_pdf_empty(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "scan.pdf", [""])
+    ext = extract_document(pdf, None)
+    assert ext.pages == [""]
+    assert ext.ocr_pages == []
+    assert ext.has_text is False
+
+
+def test_extract_document_reguesses_title_from_ocr_text(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "scan.pdf", [""])
+    ext = extract_document(pdf, FakeOcr({0: OCR_BODY}))
+    assert ext.title == OCR_BODY
+
+
+def test_extract_document_keeps_metadata_title(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "scan.pdf", [""], title="Metadata Title")
+    ext = extract_document(pdf, FakeOcr({0: OCR_BODY}))
+    assert ext.title == "Metadata Title"
+
+
+def test_extract_document_generic_engine_error_keeps_original(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "mixed.pdf", [LONG_TEXT, ""])
+    ext = extract_document(pdf, _boom)
+    assert ext.pages == [LONG_TEXT, ""]
+    assert ext.ocr_pages == []
+
+
+def test_extract_document_propagates_ocr_unavailable(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "scan.pdf", [""])
+    with pytest.raises(OcrUnavailableError):
+        extract_document(pdf, _unavailable)
+
+
+def test_ingestor_extract_drops_ocr_after_unavailable(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "scan.pdf", [""])
+    ing = _ingestor(tmp_path, _unavailable)
+    ext = ing.extract(pdf)
+    assert ing.ocr is None
+    assert ext.pages == [""]
+
+
+def test_ingestor_logs_unavailable_once_and_still_ingests(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    a = make_pdf(tmp_path / "a.pdf", [""])
+    b = make_pdf(tmp_path / "b.pdf", ["", ""])
+    ing = _ingestor(tmp_path, _unavailable)
+    with caplog.at_level("WARNING"):
+        report = ing.ingest_paths([a, b])
+    warnings = [r for r in caplog.records if r.getMessage() == "ocr_unavailable"]
+    assert len(warnings) == 1
+    assert ing.ocr is None
+    assert report.no_text_layer == [str(a), str(b)]
+    assert report.ocr_used == []
+    assert report.failed == {}
+    assert {d.status for d in report.added} == {"no_text_layer"}
+
+
+def test_ingest_report_lists_ocr_used_and_summary_counts_it(tmp_path: Path) -> None:
+    scanned = make_pdf(tmp_path / "scan.pdf", [""])
+    normal = make_pdf(tmp_path / "normal.pdf", [LONG_TEXT * 2])
+    ing = _ingestor(tmp_path, FakeOcr({0: OCR_BODY}))
+    report = ing.ingest_paths([scanned, normal])
+    assert report.ocr_used == [str(scanned)]
+    assert report.summary()["ocr_used"] == 1
+    assert report.no_text_layer == []
+    assert [d.status for d in report.added] == ["indexed", "indexed"]
+    assert report.added[0].title == OCR_BODY
+
+
+def test_ingest_without_ocr_flags_scanned_pdf(tmp_path: Path) -> None:
+    scanned = make_pdf(tmp_path / "scan.pdf", [""])
+    report = _ingestor(tmp_path, None).ingest_paths([scanned])
+    assert report.no_text_layer == [str(scanned)]
+    assert report.ocr_used == []
+    assert report.summary()["ocr_used"] == 0
+    assert report.added[0].status == "no_text_layer"
+
+
+def test_ingest_with_failing_engine_still_flags_no_text_layer(tmp_path: Path) -> None:
+    scanned = make_pdf(tmp_path / "scan.pdf", [""])
+    report = _ingestor(tmp_path, _boom).ingest_paths([scanned])
+    assert report.no_text_layer == [str(scanned)]
+    assert report.failed == {}
+
+
+def test_tesseract_load_raises_when_pytesseract_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "pytesseract", None)  # makes `import pytesseract` fail
+    monkeypatch.setitem(sys.modules, "pypdfium2", object())
+    with pytest.raises(OcrUnavailableError, match="pytesseract"):
+        TesseractOcr()._load()
+
+
+def test_tesseract_load_raises_when_pypdfium2_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_import = builtins.__import__
+
+    def fake_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "pypdfium2":
+            raise ImportError("no pypdfium2", name=name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(OcrUnavailableError, match="pypdfium2"):
+        TesseractOcr()._load()
+
+
+def test_tesseract_call_propagates_unavailable(monkeypatch: pytest.MonkeyPatch,
+                                               tmp_path: Path) -> None:
+    monkeypatch.setitem(sys.modules, "pytesseract", None)
+    monkeypatch.setitem(sys.modules, "pypdfium2", object())
+    with pytest.raises(OcrUnavailableError):
+        TesseractOcr()(tmp_path / "x.pdf", [0])
+
+
+def _service(settings: Settings, **kwargs: Any) -> ScholarRAG:
+    return ScholarRAG(settings, embedder=HashEmbedder(),
+                      llm=FakeLLM(lambda s, u: "x"), **kwargs)
+
+
+def test_service_ingest_uses_injected_ocr(settings: Settings, tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "scan.pdf", [""])
+    ocr = FakeOcr({0: OCR_BODY})
+    report = _service(settings, ocr=ocr).ingest(paths=[pdf])
+    assert ocr.calls == [(pdf, [0])]
+    assert report.ocr_used == [str(pdf)]
+    assert report.summary()["ocr_used"] == 1
+
+
+def test_service_rechunk_passes_ocr_to_extraction(settings: Settings, tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "mixed.pdf", [LONG_TEXT, ""])
+    ocr = FakeOcr({1: OCR_BODY})
+    svc = _service(settings, ocr=ocr)
+    svc.ingest(paths=[pdf])
+    svc.rechunk()
+    assert ocr.calls == [(pdf, [1]), (pdf, [1])]
+
+
+def test_service_builds_tesseract_when_enabled(settings: Settings) -> None:
+    enabled = Settings.model_validate(
+        {**settings.model_dump(), "ocr": {"enabled": True, "language": "deu", "dpi": 300}}
+    )
+    svc = _service(enabled)
+    assert isinstance(svc.ocr, TesseractOcr)
+    assert (svc.ocr.language, svc.ocr.dpi) == ("deu", 300)
+
+
+def test_service_has_no_ocr_by_default(settings: Settings) -> None:
+    assert _service(settings).ocr is None

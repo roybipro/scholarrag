@@ -99,6 +99,14 @@ class FaithfulnessConfig(BaseModel):
         return base.model_copy(update=update)
 
 
+class OcrConfig(BaseModel):
+    # OCR for PDF pages without a text layer (FR-5). Needs `pip install -e ".[ocr]"` and the
+    # Tesseract binary; when off or unavailable, scanned PDFs are flagged `no_text_layer`.
+    enabled: bool = False
+    language: str = "eng"  # Tesseract language code(s), e.g. "eng+deu"
+    dpi: int = Field(default=200, ge=72, le=600)
+
+
 class ApiConfig(BaseModel):
     # Browser origins allowed to call the API (the Next.js UI in web/ runs on :3000).
     cors_origins: list[str] = Field(
@@ -119,6 +127,7 @@ class Settings(BaseSettings):
     rerank: RerankConfig = RerankConfig()
     llm: LLMConfig = LLMConfig()
     faithfulness: FaithfulnessConfig = FaithfulnessConfig()
+    ocr: OcrConfig = OcrConfig()
     api: ApiConfig = ApiConfig()
     seed: int = 42
 

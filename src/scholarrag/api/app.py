@@ -43,6 +43,7 @@ class UploadResult(BaseModel):
     error: str | None = None
     bib_linked: dict[str, str] = Field(default_factory=dict)  # doc_id -> BibTeX key
     bib_unmatched: list[str] = Field(default_factory=list)
+    ocr: bool = False  # True when some pages' text came from OCR (FR-5)
 
 
 class DocumentUpdate(BaseModel):
@@ -124,7 +125,8 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
             target.unlink(missing_ok=True)
             return UploadResult(status="failed", error=next(iter(report.failed.values())))
         doc = report.added[0] if report.added else None
-        return UploadResult(status=doc.status if doc else "duplicate", document=doc)
+        return UploadResult(status=doc.status if doc else "duplicate", document=doc,
+                            ocr=bool(report.ocr_used))
 
     def _doc(doc_id: str) -> DocumentInfo:
         doc = svc.registry.get_document(doc_id)

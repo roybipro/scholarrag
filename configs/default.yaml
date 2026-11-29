@@ -62,6 +62,11 @@ faithfulness:
   provider: null           # judge provider; null = same as llm.provider
   model: null              # e.g. a different model, so the generator does not grade itself
 
+ocr:
+  enabled: false           # OCR pages with no text layer (FR-5); needs the `ocr` extra + Tesseract
+  language: eng            # Tesseract language code(s), e.g. eng+deu
+  dpi: 200                 # render resolution for OCR
+
 api:
   cors_origins:            # browser origins allowed to call the API (web UI dev server)
     - http://localhost:3000

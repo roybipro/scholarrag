@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { bibUploadMessage, doiUrl, formatAuthors, formatVenue } from "./docs";
+import { bibUploadMessage, doiUrl, formatAuthors, formatVenue, indexedMessage } from "./docs";
+
+describe("indexedMessage", () => {
+  it("plain when no OCR", () => {
+    expect(indexedMessage(12)).toBe("Added, 12 passages indexed");
+    expect(indexedMessage(12, false)).toBe("Added, 12 passages indexed");
+  });
+  it("notes OCR", () => expect(indexedMessage(12, true)).toBe("Added, 12 passages indexed (text read with OCR)"));
+});
 
 describe("formatAuthors", () => {
   it("returns empty for no authors", () => expect(formatAuthors([])).toBe(""));

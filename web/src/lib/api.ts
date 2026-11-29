@@ -135,6 +135,7 @@ export interface UploadResult {
   error: string | null;
   bib_linked: Record<string, string>;
   bib_unmatched: string[];
+  ocr?: boolean; // true when some PDF pages' text came from OCR
 }
 
 export const api = {

@@ -17,8 +17,9 @@ from scholarrag.generation.answerer import Answerer, StreamEvent
 from scholarrag.generation.faithfulness import LLMJudge
 from scholarrag.generation.llm import LLM, build_llm
 from scholarrag.ingest.chunking import chunk_document
+from scholarrag.ingest.ocr import OcrEngine, TesseractOcr
 from scholarrag.ingest.pdf import sha256_file
-from scholarrag.ingest.pipeline import Ingestor, IngestReport, extract_document
+from scholarrag.ingest.pipeline import Ingestor, IngestReport
 from scholarrag.logs import get_logger
 from scholarrag.models import Chunk, Filters, QueryResponse
 from scholarrag.retrieval.embedder import Embedder, build_embedder
@@ -44,8 +45,12 @@ class ScholarRAG:
         embedder: Embedder | None = None,
         llm: LLM | None = None,
         judge_llm: LLM | None = None,
+        ocr: OcrEngine | None = None,
     ) -> None:
         self.settings = settings
+        if ocr is None and settings.ocr.enabled:
+            ocr = TesseractOcr(settings.ocr.language, settings.ocr.dpi)
+        self.ocr = ocr
         random.seed(settings.seed)
         np.random.seed(settings.seed)
         self.registry = Registry(settings.paths.db_path)
@@ -125,7 +130,7 @@ class ScholarRAG:
 
     def ingest(self, folder: Path | None = None, *, paths: Iterable[Path] | None = None,
                tags: list[str] | None = None) -> IngestReport:
-        ingestor = Ingestor(self.registry, self.settings.chunking)
+        ingestor = Ingestor(self.registry, self.settings.chunking, self.ocr)
         with self._lock:
             _ = self.index  # load (or migrate) before adding
             if folder is not None:
@@ -182,6 +187,7 @@ class ScholarRAG:
         """Re-extract and re-chunk every document with the current chunking config, keeping
         document IDs (so gold sets still apply), then rebuild the index (FR-12)."""
         report = RechunkReport()
+        ingestor = Ingestor(self.registry, self.settings.chunking, self.ocr)
         with self._lock:
             for doc in self.registry.list_documents():
                 if doc.status != "indexed":
@@ -192,7 +198,7 @@ class ScholarRAG:
                     log.warning("rechunk_missing_file", extra={"doc_id": doc.id,
                                                                "path": doc.path})
                     continue
-                pages = extract_document(path).pages
+                pages = ingestor.extract(path).pages
                 chunks = chunk_document(doc.id, pages, self.settings.chunking)
                 self.registry.replace_chunks(doc.id, chunks)
                 report.documents += 1

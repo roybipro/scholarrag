@@ -434,7 +434,8 @@ def test_api_upload_bib_links_and_reports(client: TestClient, service: ScholarRA
     r = client.post("/documents", files={"file": ("refs.bib", UPLOAD_BIB.encode())})
     assert r.status_code == 201
     assert r.json() == {"status": "linked", "document": None, "error": None,
-                        "bib_linked": {doc_id: "lewis2020"}, "bib_unmatched": ["ghost"]}
+                        "bib_linked": {doc_id: "lewis2020"}, "bib_unmatched": ["ghost"],
+                        "ocr": False}
     docs = {d["id"]: d for d in client.get("/documents").json()}
     assert docs[doc_id]["authors"] == ["Patrick Lewis", "Ethan Perez"]
     saved = list(service.settings.paths.raw_dir.glob("*_refs.bib"))

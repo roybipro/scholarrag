@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DocumentInfo } from "@/lib/api";
-import { bibUploadMessage, doiUrl, formatAuthors, formatVenue } from "@/lib/docs";
+import { bibUploadMessage, doiUrl, formatAuthors, formatVenue, indexedMessage } from "@/lib/docs";
 
 const STATUS_TEXT: Record<DocumentInfo["status"], string> = {
   indexed: "Searchable",
@@ -145,7 +145,7 @@ export function Library() {
           r.status === "duplicate" ? "Already in the library" :
           r.status === "failed" ? `Could not read it: ${r.error}` :
           r.status === "no_text_layer" ? "Added, but it has no text layer (scanned), so it can't be searched" :
-          `Added, ${r.document?.num_chunks ?? 0} passages indexed`;
+          indexedMessage(r.document?.num_chunks ?? 0, r.ocr);
         lines.push({ name: file.name, result, ok: r.status === "indexed" || r.status === "linked" || r.status === "duplicate" });
       } catch (e) {
         lines.push({ name: file.name, result: (e as Error).message, ok: false });

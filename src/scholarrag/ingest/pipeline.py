@@ -16,7 +16,14 @@ from scholarrag.ingest.bibtex import (
     parse_bibtex_file,
 )
 from scholarrag.ingest.chunking import chunk_document
-from scholarrag.ingest.pdf import ExtractedPDF, extract_pdf, sha256_file
+from scholarrag.ingest.ocr import OcrEngine, OcrUnavailableError, pages_needing_ocr
+from scholarrag.ingest.pdf import (
+    ExtractedPDF,
+    clean_text,
+    extract_pdf,
+    guess_title,
+    sha256_file,
+)
 from scholarrag.ingest.text import TEXT_SUFFIXES, extract_text_file
 from scholarrag.logs import get_logger
 from scholarrag.models import Chunk, DocumentInfo
@@ -34,6 +41,7 @@ class IngestReport:
     new_chunks: list[Chunk] = field(default_factory=list)
     bib_linked: dict[str, str] = field(default_factory=dict)  # doc_id -> BibTeX key
     bib_unmatched: list[str] = field(default_factory=list)  # BibTeX keys with no document
+    ocr_used: list[str] = field(default_factory=list)  # paths with at least one OCR'd page
 
     def summary(self) -> dict[str, int]:
         return {
@@ -44,6 +52,7 @@ class IngestReport:
             "new_chunks": len(self.new_chunks),
             "bib_linked": len(self.bib_linked),
             "bib_unmatched": len(self.bib_unmatched),
+            "ocr_used": len(self.ocr_used),
         }
 
 
@@ -59,11 +68,37 @@ def is_supported(path: Path) -> bool:
     return path.suffix.lower() in SUPPORTED_SUFFIXES
 
 
-def extract_document(path: Path) -> ExtractedPDF:
-    """Extract any supported input: PDFs page by page, text formats as one page (FR-7)."""
+def extract_document(path: Path, ocr: OcrEngine | None = None) -> ExtractedPDF:
+    """Extract any supported input: PDFs page by page, text formats as one page (FR-7).
+
+    With an OCR engine, PDF pages that have no text layer are OCR'd (FR-5). OCR problems
+    never fail the document: it keeps whatever text it had, and a PDF with none is
+    flagged `no_text_layer` by the caller.
+    """
     if path.suffix.lower() in TEXT_SUFFIXES:
         return extract_text_file(path)
-    return extract_pdf(path)
+    extracted = extract_pdf(path)
+    todo = pages_needing_ocr(extracted.pages) if ocr is not None else []
+    if not todo:
+        return extracted
+    assert ocr is not None
+    try:
+        texts = ocr(path, todo)
+    except OcrUnavailableError:
+        raise
+    except Exception as exc:  # a bad page render or Tesseract crash: keep the text layer
+        log.warning("ocr_failed", extra={"path": str(path), "error": str(exc)})
+        return extracted
+    for i, raw in texts.items():
+        text = clean_text(raw)
+        if text:
+            extracted.pages[i] = text
+            extracted.ocr_pages.append(i)
+    extracted.ocr_pages.sort()
+    if extracted.ocr_pages and extracted.title == path.stem and extracted.pages:
+        # The title guess ran on an empty first page; retry on the OCR text.
+        extracted.title = guess_title(None, extracted.pages[0], path.stem)
+    return extracted
 
 
 def find_documents(folder: Path) -> list[Path]:
@@ -75,9 +110,21 @@ def find_bibtex(folder: Path) -> list[Path]:
 
 
 class Ingestor:
-    def __init__(self, registry: Registry, chunking: ChunkingConfig) -> None:
+    def __init__(self, registry: Registry, chunking: ChunkingConfig,
+                 ocr: OcrEngine | None = None) -> None:
         self.registry = registry
         self.chunking = chunking
+        self.ocr = ocr
+
+    def extract(self, path: Path) -> ExtractedPDF:
+        """Extract one document, dropping OCR for the rest of the run if it is unavailable."""
+        try:
+            return extract_document(path, self.ocr)
+        except OcrUnavailableError as exc:
+            # Say it once, then carry on without OCR for the rest of this run.
+            log.warning("ocr_unavailable", extra={"error": str(exc)})
+            self.ocr = None
+            return extract_document(path)
 
     def ingest_paths(self, paths: Iterable[Path], tags: list[str] | None = None) -> IngestReport:
         report = IngestReport()
@@ -147,7 +194,7 @@ class Ingestor:
             report.skipped_duplicates.append(str(path))
             log.info("ingest_duplicate", extra={"path": str(path)})
             return
-        extracted = extract_document(path)
+        extracted = self.extract(path)
         doc_id = doc_id_for(file_hash)
         has_text = extracted.has_text
         chunks = (
@@ -168,6 +215,10 @@ class Ingestor:
         )
         self.registry.add_document(doc, chunks)
         report.added.append(doc)
+        if extracted.ocr_pages:
+            report.ocr_used.append(str(path))
+            log.info("ingest_ocr", extra={"path": str(path), "doc_id": doc_id,
+                                          "ocr_pages": [i + 1 for i in extracted.ocr_pages]})
         report.new_chunks.extend(chunks)
         if not has_text:
             report.no_text_layer.append(str(path))

@@ -91,7 +91,7 @@ def test_missing_folder_raises(make_service, tmp_path: Path) -> None:  # type: i
 
 
 def test_title_guess_skips_venue_headers() -> None:
-    from scholarrag.ingest.pdf import _guess_title
+    from scholarrag.ingest.pdf import guess_title
 
     page = (
         "Findings of the Association for Computational Linguistics: ACL 2026, pages 1\u20139\n"
@@ -102,9 +102,9 @@ def test_title_guess_skips_venue_headers() -> None:
     )
     want = ("TempTool-R1: Tool-Augmented Reinforcement Learning for Temporal "
             "Knowledge Graph Question Answering")
-    assert _guess_title(None, page, "f") == want
+    assert guess_title(None, page, "f") == want
     page2 = ("Proceedings of the 64th Annual Meeting of the ACL (Volume 1: Long Papers), "
              "pages 25826\u201325845\narXiv:2601.00001v2 [cs.CL]\n"
              "Temp-R1: An Autonomous Agent\nJane Doe, John Roe\n")
-    assert _guess_title(None, page2, "f") == "Temp-R1: An Autonomous Agent"  # short: no join
-    assert _guess_title("Real Metadata Title", page2, "f") == "Real Metadata Title"
+    assert guess_title(None, page2, "f") == "Temp-R1: An Autonomous Agent"  # short: no join
+    assert guess_title("Real Metadata Title", page2, "f") == "Real Metadata Title"
