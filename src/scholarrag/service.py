@@ -14,7 +14,7 @@ import numpy as np
 from scholarrag.config import Settings, with_overrides
 from scholarrag.evaluation.runner import load_gold, run_eval
 from scholarrag.generation.answerer import Answerer, StreamEvent
-from scholarrag.generation.faithfulness import LLMJudge
+from scholarrag.generation.faithfulness import FaithfulnessChecker, LLMJudge, NLIJudge
 from scholarrag.generation.llm import LLM, build_llm
 from scholarrag.ingest.chunking import chunk_document
 from scholarrag.ingest.ocr import OcrEngine, TesseractOcr
@@ -45,6 +45,7 @@ class ScholarRAG:
         embedder: Embedder | None = None,
         llm: LLM | None = None,
         judge_llm: LLM | None = None,
+        checker: FaithfulnessChecker | None = None,
         ocr: OcrEngine | None = None,
     ) -> None:
         self.settings = settings
@@ -57,6 +58,7 @@ class ScholarRAG:
         self._embedder = embedder
         self._llm = llm
         self._judge_llm = judge_llm
+        self._checker = checker
         self._index: VectorIndex | None = None
         self._retriever: Retriever | None = None
         self._lock = threading.RLock()
@@ -111,8 +113,20 @@ class ScholarRAG:
             )
         return self._retriever
 
+    @property
+    def checker(self) -> FaithfulnessChecker:
+        """The faithfulness checker picked by `faithfulness.checker` (LLM judge or NLI)."""
+        if self._checker is None:
+            f = self.settings.faithfulness
+            if f.checker == "nli":
+                self._checker = NLIJudge(f.nli_model, supported=f.nli_supported,
+                                         partial=f.nli_partial)
+            else:
+                self._checker = LLMJudge(self.judge_llm)
+        return self._checker
+
     def answerer(self) -> Answerer:
-        return Answerer(self.settings, self.retriever, self.llm, LLMJudge(self.judge_llm))
+        return Answerer(self.settings, self.retriever, self.llm, self.checker)
 
     # operations ------------------------------------------------------------
     def _save_index(self) -> None:
@@ -251,11 +265,15 @@ class ScholarRAG:
             settings = with_overrides(self.eval_settings(), overrides)
             same_llm = "llm" not in overrides
             same_judge = same_llm and "faithfulness" not in overrides
+            # An NLI checker does not depend on the LLM, so it survives an `llm` override.
+            same_checker = "faithfulness" not in overrides and (
+                same_llm or settings.faithfulness.checker == "nli")
             child = ScholarRAG(
                 settings,
                 embedder=self.embedder,
                 llm=self._llm if same_llm else None,
                 judge_llm=self._judge_llm if same_judge else None,
+                checker=self._checker if same_checker else None,
             )
             child._index = self.index  # share the loaded index
             answerer = child.answerer() if generate else None

@@ -28,7 +28,7 @@ from scholarrag.evaluation.compare import compare_runs, comparison_markdown, res
 from scholarrag.evaluation.errors import analyse, errors_markdown
 from scholarrag.evaluation.report import build_report, report_latex, report_markdown
 from scholarrag.evaluation.variants import parse_variant
-from scholarrag.generation.faithfulness import LLMJudge
+from scholarrag.generation.faithfulness import FaithfulnessChecker, LLMJudge, NLIJudge
 from scholarrag.generation.llm import LLMError, build_llm
 from scholarrag.logs import setup_logging
 from scholarrag.models import Filters
@@ -630,7 +630,10 @@ def claims_rejudge(
     ctx: typer.Context,
     file: Annotated[Path, typer.Argument()] = DEFAULT_LABEL_FILE,
     provider: Annotated[str | None, typer.Option(help="ollama or anthropic.")] = None,
-    model: Annotated[str | None, typer.Option()] = None,
+    model: Annotated[str | None, typer.Option(
+        help="LLM judge model, or the NLI model with --nli.")] = None,
+    nli: Annotated[bool, typer.Option(
+        "--nli", help="Use the NLI checker (FR-27) instead of an LLM judge.")] = False,
 ) -> None:
     """Label the same claims with another judge model, to compare judges on one human set."""
     if not file.exists():
@@ -639,7 +642,13 @@ def claims_rejudge(
     settings = load_settings(ctx.obj.get("config"))
     update = {k: v for k, v in {"provider": provider, "model": model}.items() if v}
     try:
-        judge = LLMJudge(build_llm(settings.llm.model_copy(update=update)))
+        judge: FaithfulnessChecker
+        if nli:
+            f = settings.faithfulness
+            judge = NLIJudge(model or f.nli_model, supported=f.nli_supported,
+                             partial=f.nli_partial)
+        else:
+            judge = LLMJudge(build_llm(settings.llm.model_copy(update=update)))
         items = load_items(file)
         rejudge(items, judge)
     except LLMError as exc:

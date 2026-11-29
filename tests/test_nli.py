@@ -1,0 +1,372 @@
+from __future__ import annotations
+
+import sys
+import types
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from scholarrag.cli import app as cli_app
+from scholarrag.evaluation.annotation import LabelItem, Passage, load_items, save_items
+from scholarrag.generation import faithfulness as faith
+from scholarrag.generation.faithfulness import CrossEncoderNli, LLMJudge, NLIJudge
+from scholarrag.generation.llm import FakeLLM
+from scholarrag.models import Claim, RetrievedChunk
+from scholarrag.service import ScholarRAG
+
+Pairs = Sequence[tuple[str, str]]
+
+
+def _chunk(i: int, text: str) -> RetrievedChunk:
+    return RetrievedChunk(chunk_id=f"c{i}", doc_id="d", title="T", page=i, text=text,
+                          score=1.0, rank=i)
+
+
+def _const(entail: float, calls: list[list[tuple[str, str]]] | None = None) -> Any:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        if calls is not None:
+            calls.append(list(pairs))
+        return [{"entailment": entail, "neutral": 1 - entail, "contradiction": 0.0}
+                for _ in pairs]
+
+    return scorer
+
+
+def _label(entail: float, **kw: float) -> str | None:
+    judge = NLIJudge("m", scorer=_const(entail), **kw)
+    return judge.label([Claim(text="c", citations=[1])], [_chunk(1, "p")])[0].label
+
+
+def test_nli_judge_name() -> None:
+    assert NLIJudge("some/model", scorer=_const(1.0)).name == "nli:some/model"
+
+
+@pytest.mark.parametrize(("entail", "expected"), [
+    (1.0, "supported"),
+    (0.5, "supported"),
+    (0.4999, "partially_supported"),
+    (0.2, "partially_supported"),
+    (0.1999, "unsupported"),
+    (0.0, "unsupported"),
+])
+def test_nli_judge_default_thresholds(entail: float, expected: str) -> None:
+    assert _label(entail) == expected
+
+
+def test_nli_judge_custom_thresholds() -> None:
+    assert _label(0.8, supported=0.9, partial=0.7) == "partially_supported"
+    assert _label(0.9, supported=0.9, partial=0.7) == "supported"
+    assert _label(0.69, supported=0.9, partial=0.7) == "unsupported"
+
+
+def test_nli_judge_equal_thresholds_allowed() -> None:
+    assert _label(0.5, supported=0.5, partial=0.5) == "supported"
+    assert _label(0.49, supported=0.5, partial=0.5) == "unsupported"
+
+
+@pytest.mark.parametrize(("supported", "partial"), [(0.3, 0.6), (1.1, 0.2), (0.5, -0.1)])
+def test_nli_judge_rejects_bad_thresholds(supported: float, partial: float) -> None:
+    with pytest.raises(ValueError, match="0 <= partial <= supported <= 1"):
+        NLIJudge("m", supported=supported, partial=partial, scorer=_const(1.0))
+
+
+@pytest.mark.parametrize("citations", [[], [0], [3], [-1, 5]])
+def test_nli_judge_out_of_range_citations_are_no_citation(citations: list[int]) -> None:
+    calls: list[list[tuple[str, str]]] = []
+    judge = NLIJudge("m", scorer=_const(1.0, calls))
+    out = judge.label([Claim(text="c", citations=citations)], [_chunk(1, "a"), _chunk(2, "b")])
+    assert [c.label for c in out] == ["no_citation"]
+    assert out[0].rationale is None
+    assert calls == []
+
+
+def test_nli_judge_single_citation_scores_one_pair() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    judge = NLIJudge("m", scorer=_const(0.9, calls))
+    judge.label([Claim(text="the claim", citations=[2])], [_chunk(1, "a"), _chunk(2, "b")])
+    assert calls == [[("b", "the claim")]]
+
+
+def test_nli_judge_multi_citation_adds_concatenated_premise() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    judge = NLIJudge("m", scorer=_const(0.9, calls))
+    judge.label([Claim(text="cl", citations=[1, 3])],
+                [_chunk(1, "a"), _chunk(2, "b"), _chunk(3, "c")])
+    assert calls == [[("a", "cl"), ("c", "cl"), ("a\n\nc", "cl")]]
+
+
+def test_nli_judge_ignores_out_of_range_among_valid_citations() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    judge = NLIJudge("m", scorer=_const(0.9, calls))
+    judge.label([Claim(text="cl", citations=[1, 9])], [_chunk(1, "a")])
+    assert calls == [[("a", "cl")]]
+
+
+def test_nli_judge_best_entailment_wins() -> None:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        table = {"a": 0.1, "b": 0.7, "a\n\nb": 0.3}
+        return [{"entailment": table[p]} for p, _ in pairs]
+
+    out = NLIJudge("m", scorer=scorer).label(
+        [Claim(text="cl", citations=[1, 2])], [_chunk(1, "a"), _chunk(2, "b")])
+    assert out[0].label == "supported"
+    assert out[0].rationale == "entailment probability 0.70"
+
+
+def test_nli_judge_concatenated_premise_can_win() -> None:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        return [{"entailment": 0.9 if "\n\n" in p else 0.0} for p, _ in pairs]
+
+    out = NLIJudge("m", scorer=scorer).label(
+        [Claim(text="cl", citations=[1, 2])], [_chunk(1, "a"), _chunk(2, "b")])
+    assert out[0].label == "supported"
+
+
+def test_nli_judge_rationale_two_decimals() -> None:
+    out = NLIJudge("m", scorer=_const(0.3456)).label(
+        [Claim(text="c", citations=[1])], [_chunk(1, "p")])
+    assert out[0].rationale == "entailment probability 0.35"
+    assert out[0].label == "partially_supported"
+
+
+def test_nli_judge_missing_entailment_key_is_zero() -> None:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        return [{"neutral": 0.9, "contradiction": 0.1} for _ in pairs]
+
+    out = NLIJudge("m", scorer=scorer).label(
+        [Claim(text="c", citations=[1])], [_chunk(1, "p")])
+    assert out[0].label == "unsupported"
+    assert out[0].rationale == "entailment probability 0.00"
+
+
+def test_nli_judge_labels_each_claim_and_keeps_text() -> None:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        return [{"entailment": 0.9 if h == "good" else 0.0} for _, h in pairs]
+
+    claims = [Claim(text="good", citations=[1]), Claim(text="bad", citations=[1]),
+              Claim(text="none", citations=[])]
+    out = NLIJudge("m", scorer=scorer).label(claims, [_chunk(1, "p")])
+    assert [(c.text, c.label) for c in out] == [
+        ("good", "supported"), ("bad", "unsupported"), ("none", "no_citation")]
+
+
+# CrossEncoderNli -----------------------------------------------------------------
+class _FakeEncoder:
+    def __init__(self, id2label: dict[int, str], probs: list[list[float]]) -> None:
+        self.config = types.SimpleNamespace(id2label=id2label)
+        self._probs = probs
+        self.predict_calls: list[tuple[list[tuple[str, str]], dict[str, Any]]] = []
+
+    def predict(self, pairs: list[tuple[str, str]], **kw: Any) -> list[list[float]]:
+        self.predict_calls.append((pairs, kw))
+        return self._probs
+
+
+def test_cross_encoder_nli_maps_labels_and_softmax() -> None:
+    enc = _FakeEncoder({0: "CONTRADICTION", 1: "Entailment", 2: "NEUTRAL"},
+                       [[0.1, 0.7, 0.2], [0.5, 0.25, 0.25]])
+    nli = CrossEncoderNli("m")
+    nli._encoder = enc
+    nli._labels = ["contradiction", "entailment", "neutral"]
+    out = nli([("p1", "h"), ("p2", "h")])
+    assert out == [{"contradiction": 0.1, "entailment": 0.7, "neutral": 0.2},
+                   {"contradiction": 0.5, "entailment": 0.25, "neutral": 0.25}]
+    assert enc.predict_calls == [([("p1", "h"), ("p2", "h")], {"apply_softmax": True})]
+
+
+def test_cross_encoder_nli_lazy_loads_and_lowercases_labels(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[str] = []
+    enc = _FakeEncoder({0: "CONTRADICTION", 1: "ENTAILMENT", 2: "Neutral"}, [[0.1, 0.8, 0.1]])
+
+    def factory(model: str) -> _FakeEncoder:
+        created.append(model)
+        return enc
+
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.CrossEncoder = factory  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+
+    nli = CrossEncoderNli("my/model")
+    assert created == []  # nothing loaded at construction
+    assert nli([("p", "h")]) == [{"contradiction": 0.1, "entailment": 0.8, "neutral": 0.1}]
+    nli([("p", "h")])
+    assert created == ["my/model"]  # loaded once
+
+
+def test_cross_encoder_nli_falls_back_to_model_config(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    enc = types.SimpleNamespace(
+        config=None,
+        model=types.SimpleNamespace(config=types.SimpleNamespace(
+            id2label={0: "entailment", 1: "neutral"})),
+        predict=lambda pairs, **kw: [[0.6, 0.4]],
+    )
+    fake_mod = types.ModuleType("sentence_transformers")
+    fake_mod.CrossEncoder = lambda model: enc  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "sentence_transformers", fake_mod)
+    assert CrossEncoderNli()([("p", "h")]) == [{"entailment": 0.6, "neutral": 0.4}]
+
+
+def test_nli_judge_default_scorer_is_lazy_cross_encoder() -> None:
+    judge = NLIJudge("some/model")
+    assert isinstance(judge.scorer, CrossEncoderNli)
+    assert judge.scorer.model == "some/model"
+    assert judge.scorer._encoder is None
+
+
+# config ---------------------------------------------------------------------------
+def test_faithfulness_config_defaults(make_service: Callable[..., ScholarRAG]) -> None:
+    f = make_service().settings.faithfulness
+    assert (f.checker, f.nli_model, f.nli_supported, f.nli_partial) == (
+        "llm", "cross-encoder/nli-deberta-v3-xsmall", 0.5, 0.2)
+
+
+def test_faithfulness_config_rejects_unknown_checker(
+        make_service: Callable[..., ScholarRAG]) -> None:
+    with pytest.raises(ValueError):
+        make_service(faithfulness={"checker": "magic"})
+
+
+# service ----------------------------------------------------------------------------
+def test_service_checker_defaults_to_llm_judge(make_service: Callable[..., ScholarRAG]) -> None:
+    svc = make_service()
+    assert isinstance(svc.checker, LLMJudge)
+    assert svc.checker is svc.checker
+    assert svc.answerer().checker is svc.checker
+
+
+def test_service_checker_nli_uses_config(make_service: Callable[..., ScholarRAG]) -> None:
+    svc = make_service(faithfulness={"checker": "nli", "nli_model": "x/y",
+                                     "nli_supported": 0.8, "nli_partial": 0.3})
+    chk = svc.checker
+    assert isinstance(chk, NLIJudge)
+    assert (chk.name, chk.supported, chk.partial) == ("nli:x/y", 0.8, 0.3)
+    assert svc.answerer().checker is chk
+
+
+def test_service_explicit_checker_wins(make_service: Callable[..., ScholarRAG]) -> None:
+    custom = NLIJudge("custom", scorer=_const(1.0))
+    svc = make_service()
+    svc._checker = custom
+    assert svc.checker is custom
+
+
+def _sweep_checkers(svc: ScholarRAG, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+                    overrides: list[dict[str, Any]]) -> list[Any]:
+    seen: list[Any] = []
+
+    def fake_run_eval(settings: Any, retriever: Any, gold: Any, answerer: Any,
+                      name: Any) -> tuple[Path, dict[str, object]]:
+        seen.append(answerer.checker)
+        return tmp_path, {}
+
+    monkeypatch.setattr("scholarrag.service.run_eval", fake_run_eval)
+    monkeypatch.setattr("scholarrag.service.load_gold", lambda p: [])
+    monkeypatch.setattr("scholarrag.service.build_llm", lambda cfg: FakeLLM(lambda s, u: ""))
+    svc.sweep(tmp_path / "gold.jsonl",
+              [(f"v{i}", o) for i, o in enumerate(overrides)], generate=True)
+    return seen
+
+
+def test_sweep_shares_nli_checker_across_variants_and_llm_override(
+        make_service: Callable[..., ScholarRAG], monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path) -> None:
+    svc = make_service(faithfulness={"checker": "nli"})
+    shared = NLIJudge("shared", scorer=_const(1.0))
+    svc._checker = shared
+    seen = _sweep_checkers(svc, monkeypatch, tmp_path, [
+        {"retrieval": {"top_k": 2}},
+        {"llm": {"model": "other"}},
+    ])
+    assert seen == [shared, shared]
+
+
+def test_sweep_llm_override_rebuilds_llm_checker(
+        make_service: Callable[..., ScholarRAG], monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path) -> None:
+    svc = make_service()
+    shared = svc.checker
+    seen = _sweep_checkers(svc, monkeypatch, tmp_path, [
+        {"retrieval": {"top_k": 2}},
+        {"llm": {"model": "other"}},
+    ])
+    assert seen[0] is shared
+    assert seen[1] is not shared
+    assert isinstance(seen[1], LLMJudge)
+
+
+def test_sweep_faithfulness_override_rebuilds_checker(
+        make_service: Callable[..., ScholarRAG], monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path) -> None:
+    svc = make_service(faithfulness={"checker": "nli"})
+    shared = NLIJudge("shared", scorer=_const(1.0))
+    svc._checker = shared
+    seen = _sweep_checkers(svc, monkeypatch, tmp_path, [
+        {"faithfulness": {"nli_model": "other/model"}},
+    ])
+    assert isinstance(seen[0], NLIJudge)
+    assert seen[0] is not shared
+    assert seen[0].name == "nli:other/model"
+
+
+# CLI ----------------------------------------------------------------------------------
+def _write_items(path: Path) -> None:
+    save_items(path, [
+        LabelItem(id=f"cl_{i}", run_id="r", question_id=None, question="q", claim=claim,
+                  passages=[Passage(chunk_id=f"c{i}", title="T", page=1, text="passage")],
+                  auto_labels={"llm-judge:fake": "supported"})
+        for i, claim in enumerate(["entailed claim", "other claim"])
+    ])
+
+
+@pytest.fixture
+def cli_cfg(tmp_path: Path) -> Path:
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("faithfulness:\n  nli_model: cfg/model\n  nli_supported: 0.6\n"
+                   "  nli_partial: 0.3\n")
+    return cfg
+
+
+def _patch_scorer(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
+    def call(self: CrossEncoderNli, pairs: Pairs) -> list[dict[str, float]]:
+        seen.append(self.model)
+        return [{"entailment": 0.7 if h == "entailed claim" else 0.4} for _, h in pairs]
+
+    monkeypatch.setattr(faith.CrossEncoderNli, "__call__", call)
+
+
+def test_cli_rejudge_nli_uses_config_model_and_thresholds(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_cfg: Path) -> None:
+    seen: list[str] = []
+    _patch_scorer(monkeypatch, seen)
+    path = tmp_path / "labels.jsonl"
+    _write_items(path)
+    r = CliRunner().invoke(cli_app, ["--config", str(cli_cfg), "claims", "rejudge",
+                                     str(path), "--nli"])
+    assert r.exit_code == 0, r.output
+    assert "Labelled 2 claims with nli:cfg/model." in r.output
+    assert seen == ["cfg/model", "cfg/model"]
+    items = load_items(path)
+    assert [i.auto_labels for i in items] == [
+        {"llm-judge:fake": "supported", "nli:cfg/model": "supported"},
+        {"llm-judge:fake": "supported", "nli:cfg/model": "partially_supported"},
+    ]
+
+
+def test_cli_rejudge_nli_model_option_overrides_config(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_cfg: Path) -> None:
+    seen: list[str] = []
+    _patch_scorer(monkeypatch, seen)
+    path = tmp_path / "labels.jsonl"
+    _write_items(path)
+    r = CliRunner().invoke(cli_app, ["--config", str(cli_cfg), "claims", "rejudge",
+                                     str(path), "--nli", "--model", "cli/model"])
+    assert r.exit_code == 0, r.output
+    assert "nli:cli/model" in r.output
+    assert set(seen) == {"cli/model"}
+    assert all("nli:cli/model" in i.auto_labels and "nli:cfg/model" not in i.auto_labels
+               for i in load_items(path))

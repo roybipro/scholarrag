@@ -14,7 +14,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M1 Ingest + dense retrieval | FR-1..3, 8, 10..13, 17, 36, 37 | done |
 | M2 Answers with citations | FR-18..21, `ask` | done (Ollama + Anthropic clients) |
 | M3 Evaluation harness | FR-28..31 | done |
-| M4 Faithfulness | FR-24..26 | LLM judge + validation tooling done; **your 100 hand labels still to do** |
+| M4 Faithfulness | FR-24..27 | LLM judge, NLI checker (FR-27) and validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
 | M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library |
 | M7 Research write-up | ablation study, error analysis | tooling done: `ablate`, `errors`, `report`; **your runs and interpretation still to do** |
@@ -211,6 +211,32 @@ scholarrag claims agreement -o docs/faithfulness-validation.md     # κ (3-way +
 - Set `faithfulness.model` in the config to judge with a different model than the generator.
 - The label file contains paper text, so it lives in git-ignored `data/labels/`. The
   agreement report has no paper text and is safe to commit.
+
+### NLI faithfulness checker (FR-27)
+
+`faithfulness.checker` is `llm` by default. Set it to `nli` to label claims with a local NLI
+cross-encoder instead. It makes no LLM calls, so it is cheap enough to run on every answer.
+
+```bash
+SCHOLARRAG_FAITHFULNESS__CHECKER=nli scholarrag ask "..."   # or set checker: nli in the config
+```
+
+- `faithfulness.nli_model` (default `cross-encoder/nli-deberta-v3-xsmall`) is downloaded on
+  first use, like the embedding model.
+- Each cited passage is scored on its own. A claim with several citations also gets their
+  concatenation scored. The best entailment probability decides the label: at least
+  `nli_supported` (0.5) is `supported`, at least `nli_partial` (0.2) is `partially_supported`,
+  otherwise `unsupported`.
+- To compare the two judges on your hand labels, label the same claims with NLI, then compare
+  kappas:
+
+```bash
+scholarrag claims rejudge --nli                              # NLI labels on data/labels/claims.jsonl
+scholarrag claims agreement -o docs/faithfulness-validation.md   # kappa per judge
+```
+
+`--model` with `--nli` sets the NLI model instead of an LLM. As above, report agreement with
+your hand labels before quoting any faithfulness number from either judge.
 
 ## Configuration
 

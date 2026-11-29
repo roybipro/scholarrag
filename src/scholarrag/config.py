@@ -89,6 +89,12 @@ class LLMConfig(BaseModel):
 
 class FaithfulnessConfig(BaseModel):
     enabled: bool = True
+    # "llm" = LLM-as-judge (FR-24); "nli" = a local NLI cross-encoder, no LLM calls (FR-27).
+    checker: Literal["llm", "nli"] = "llm"
+    nli_model: str = "cross-encoder/nli-deberta-v3-xsmall"
+    # Entailment probability needed for `supported` / `partially_supported` (NLI only).
+    nli_supported: float = Field(default=0.5, ge=0.0, le=1.0)
+    nli_partial: float = Field(default=0.2, ge=0.0, le=1.0)
     # Optional separate judge model, so the generator does not grade its own answers.
     # Unset fields fall back to the `llm` section.
     provider: LLMProvider | None = None

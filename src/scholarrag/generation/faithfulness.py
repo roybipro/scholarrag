@@ -1,15 +1,16 @@
-"""Claim-level faithfulness checking with an LLM judge (FR-24..26).
+"""Claim-level faithfulness checking (FR-24..27): an LLM judge, or a cheaper NLI model.
 
-Validate this checker against hand labels (Cohen's kappa, PRD section 11) before
-reporting its numbers. An NLI-based checker (FR-27) can implement the same interface.
+Validate a checker against hand labels (Cohen's kappa, PRD section 11) before reporting
+its numbers; `scholarrag claims rejudge --nli` labels the same claims with the NLI model so
+both can be compared on one human set (FR-27).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
-from typing import Protocol
+from collections.abc import Callable, Sequence
+from typing import Any, Protocol
 
 from scholarrag.generation.llm import LLM
 from scholarrag.models import Claim, ClaimLabel, RetrievedChunk
@@ -67,6 +68,76 @@ class LLMJudge:
             raw = self.llm.complete(JUDGE_SYSTEM, f"{sources}\n\nClaim: {claim.text}\n\nJSON:")
             label, rationale = parse_label(raw)
             out.append(claim.model_copy(update={"label": label, "rationale": rationale}))
+        return out
+
+
+# Probabilities per NLI label ("entailment", "neutral", "contradiction") for each
+# (premise, hypothesis) pair.
+NliScorer = Callable[[Sequence[tuple[str, str]]], list[dict[str, float]]]
+
+DEFAULT_NLI_MODEL = "cross-encoder/nli-deberta-v3-xsmall"
+
+
+class CrossEncoderNli:
+    """NLI probabilities from a sentence-transformers cross-encoder (loaded on first use)."""
+
+    def __init__(self, model: str = DEFAULT_NLI_MODEL) -> None:
+        self.model = model
+        self._encoder: Any = None
+        self._labels: list[str] = []
+
+    def __call__(self, pairs: Sequence[tuple[str, str]]) -> list[dict[str, float]]:
+        if self._encoder is None:
+            from sentence_transformers import CrossEncoder
+
+            self._encoder = CrossEncoder(self.model)
+            config = getattr(self._encoder, "config", None) or self._encoder.model.config
+            id2label = config.id2label
+            self._labels = [str(id2label[i]).lower() for i in range(len(id2label))]
+        probs = self._encoder.predict(list(pairs), apply_softmax=True)
+        return [
+            {label: float(p) for label, p in zip(self._labels, row, strict=True)}
+            for row in probs
+        ]
+
+
+class NLIJudge:
+    """Label claims by the entailment probability of the claim given its cited passages.
+
+    Each cited passage is scored on its own, and, when a claim cites several, their
+    concatenation too (a claim can need two passages together); the best entailment
+    probability decides: >= `supported` is supported, >= `partial` partially_supported,
+    otherwise unsupported. No LLM call, so it is cheap enough to run on every answer.
+    """
+
+    def __init__(self, model: str = DEFAULT_NLI_MODEL, *, supported: float = 0.5,
+                 partial: float = 0.2, scorer: NliScorer | None = None) -> None:
+        if not 0.0 <= partial <= supported <= 1.0:
+            raise ValueError("need 0 <= partial <= supported <= 1")
+        self.supported = supported
+        self.partial = partial
+        self.scorer: NliScorer = scorer or CrossEncoderNli(model)
+        self.name = f"nli:{model}"
+
+    def label(self, claims: Sequence[Claim], chunks: Sequence[RetrievedChunk]) -> list[Claim]:
+        out = []
+        for claim in claims:
+            cited = [chunks[n - 1] for n in claim.citations if 1 <= n <= len(chunks)]
+            if not cited:
+                out.append(claim.model_copy(update={"label": "no_citation"}))
+                continue
+            premises = [c.text for c in cited]
+            if len(premises) > 1:
+                premises.append("\n\n".join(premises))
+            probs = self.scorer([(p, claim.text) for p in premises])
+            entail = max(row.get("entailment", 0.0) for row in probs)
+            label: ClaimLabel = (
+                "supported" if entail >= self.supported
+                else "partially_supported" if entail >= self.partial
+                else "unsupported"
+            )
+            out.append(claim.model_copy(update={
+                "label": label, "rationale": f"entailment probability {entail:.2f}"}))
         return out
 
 
