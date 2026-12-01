@@ -91,6 +91,64 @@ Tesseract binary is missing, one warning is logged per ingest run and the same f
 The ingest summary gains an `ocr_used` count (documents with at least one OCR'd page), and web
 uploads note when a paper's text came from OCR.
 
+### Comparing papers (`POST /compare`)
+
+Asks the same question about one dimension of each paper, one paper at a time. Retrieval is
+limited to that paper, so every answer cites only its own paper. The response has the same
+`QueryResponse` body as `POST /query` for each paper. The API must be running (`scholarrag serve`).
+This is separate from the `scholarrag compare` CLI command, which compares evaluation runs.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/compare \
+  -H "Content-Type: application/json" \
+  -d '{
+        "doc_ids": ["d_3f2a9c1b7e44", "d_8b1e0a6c2f97"],
+        "dimension": "evaluation metric",
+        "top_k": 5,
+        "check": true
+      }'
+```
+
+- `doc_ids`: 2 to 10 IDs (duplicates are dropped; IDs are listed by `scholarrag docs`).
+- `dimension`: 1 to 200 characters, e.g. `dataset`. The question sent for each paper is
+  `What does this paper report about {dimension}?`.
+- `top_k` (optional, 1 to 50): chunks retrieved per paper. Omit it to use the configured value.
+- `check` (optional): run the faithfulness check. Omit it to use `faithfulness.enabled`.
+
+Trimmed response shape:
+
+```json
+{
+  "dimension": "evaluation metric",
+  "question": "What does this paper report about evaluation metric?",
+  "papers": [
+    {
+      "doc_id": "d_3f2a9c1b7e44",
+      "title": "...",
+      "response": {
+        "question": "What does this paper report about evaluation metric?",
+        "answer": "... [1]",
+        "refused": false,
+        "citations": [{"index": 1, "doc_id": "d_3f2a9c1b7e44", "title": "...", "page": 4, "chunk_id": "...", "quote": "..."}],
+        "claims": [...],
+        "faithfulness": 1.0,
+        "retrieved_chunks": [...],
+        "latency_ms": {...}
+      }
+    }
+  ]
+}
+```
+
+Errors:
+
+| Status | Cause |
+|---|---|
+| 422 | `dimension` is blank, fewer than two distinct `doc_ids`, or a field is out of range |
+| 404 | A `doc_id` is not in the library (`no document <id>`) |
+| 503 | The LLM call failed |
+| 409 | The stored index was built with a different embedding model; run `scholarrag index` |
+
 ### Web UI (M6)
 
 ```bash

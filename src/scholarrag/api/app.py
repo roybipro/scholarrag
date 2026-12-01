@@ -21,7 +21,7 @@ from scholarrag.evaluation.runner import load_run
 from scholarrag.generation.llm import LLMError
 from scholarrag.ingest.pipeline import SUPPORTED_SUFFIXES, is_supported
 from scholarrag.logs import get_logger, setup_logging
-from scholarrag.models import Chunk, DocumentInfo, Filters, QueryResponse
+from scholarrag.models import Chunk, CompareResponse, DocumentInfo, Filters, QueryResponse
 from scholarrag.retrieval.index import IndexMismatchError
 from scholarrag.service import ScholarRAG
 
@@ -34,6 +34,13 @@ _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 class QueryRequest(BaseModel):
     question: str = Field(min_length=1)
     filters: Filters | None = None
+    top_k: int | None = Field(default=None, gt=0, le=50)
+    check: bool | None = None
+
+
+class CompareRequest(BaseModel):
+    doc_ids: list[str] = Field(min_length=2, max_length=10)
+    dimension: str = Field(min_length=1, max_length=200)  # e.g. "dataset", "evaluation metric"
     top_k: int | None = Field(default=None, gt=0, le=50)
     check: bool | None = None
 
@@ -223,9 +230,21 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.post("/compare")
-    def compare() -> None:
-        raise HTTPException(501, "paper comparison (P1) is not implemented in v1")
+    @app.post("/compare", response_model=CompareResponse)
+    def compare(req: CompareRequest) -> CompareResponse:
+        """Compare papers on one dimension: one cited answer per paper."""
+        if not req.dimension.strip():
+            raise HTTPException(422, "dimension must not be blank")
+        if len(set(req.doc_ids)) < 2:
+            raise HTTPException(422, "compare needs at least two different documents")
+        try:
+            return svc.compare(req.doc_ids, req.dimension, top_k=req.top_k, check=req.check)
+        except KeyError as exc:
+            raise HTTPException(404, f"no document {exc.args[0]}") from exc
+        except LLMError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except IndexMismatchError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/eval/run")
     def eval_run(req: EvalRequest) -> dict[str, Any]:

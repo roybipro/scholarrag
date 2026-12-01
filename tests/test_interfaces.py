@@ -67,7 +67,7 @@ def test_api_documents_and_query(client: TestClient, tmp_path: Path) -> None:
     assert client.delete(f"/documents/{doc_id}").json() == {"deleted": doc_id}
     assert client.delete(f"/documents/{doc_id}").status_code == 404
     assert client.post("/index/rebuild").json()["chunks"] > 0
-    assert client.post("/compare").status_code == 501
+    assert client.post("/compare").status_code == 422  # body required; see test_compare_papers.py
 
 
 def test_api_eval(client: TestClient, service: ScholarRAG, tmp_path: Path) -> None:

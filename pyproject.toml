@@ -50,6 +50,7 @@ packages = ["src/scholarrag"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["perf: performance / latency checks (PRD NFR-2)"]
 
 [tool.coverage.run]
 source = ["scholarrag"]

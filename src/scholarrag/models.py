@@ -86,3 +86,19 @@ class QueryResponse(BaseModel):
     faithfulness: float | None = None
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
     latency_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class PaperComparison(BaseModel):
+    """One paper's answer on the compared dimension (retrieval restricted to that paper)."""
+
+    doc_id: str
+    title: str
+    response: QueryResponse
+
+
+class CompareResponse(BaseModel):
+    """`POST /compare`: the same question asked of each paper separately."""
+
+    dimension: str
+    question: str
+    papers: list[PaperComparison] = Field(default_factory=list)

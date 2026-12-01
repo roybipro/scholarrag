@@ -21,7 +21,13 @@ from scholarrag.ingest.ocr import OcrEngine, TesseractOcr
 from scholarrag.ingest.pdf import sha256_file
 from scholarrag.ingest.pipeline import Ingestor, IngestReport
 from scholarrag.logs import get_logger
-from scholarrag.models import Chunk, Filters, QueryResponse
+from scholarrag.models import (
+    Chunk,
+    CompareResponse,
+    Filters,
+    PaperComparison,
+    QueryResponse,
+)
 from scholarrag.retrieval.embedder import Embedder, build_embedder
 from scholarrag.retrieval.index import VectorIndex
 from scholarrag.retrieval.retriever import Retriever
@@ -36,6 +42,9 @@ class RechunkReport:
     chunks: int = 0
     missing: list[str] = field(default_factory=list)  # source file moved or changed
 
+
+# Asked of each paper in `compare`; the answerer's prompt still requires citations.
+COMPARE_QUESTION = "What does this paper report about {dimension}?"
 
 class ScholarRAG:
     def __init__(
@@ -245,6 +254,32 @@ class ScholarRAG:
     def ask(self, question: str, top_k: int | None = None, filters: Filters | None = None,
             check: bool | None = None) -> QueryResponse:
         return self.answerer().ask(question, top_k=top_k, filters=filters, check=check)
+
+    def compare(self, doc_ids: list[str], dimension: str, top_k: int | None = None,
+                check: bool | None = None) -> CompareResponse:
+        """Compare papers on one dimension (e.g. "dataset", "evaluation metric").
+
+        Asks the same question once per paper with retrieval limited to that paper, so every
+        answer cites only its own paper. Raises KeyError for an unknown doc_id.
+        """
+        docs = []
+        for doc_id in dict.fromkeys(doc_ids):  # de-duplicate, keep order
+            doc = self.registry.get_document(doc_id)
+            if doc is None:
+                raise KeyError(doc_id)
+            docs.append(doc)
+        question = COMPARE_QUESTION.format(dimension=dimension.strip())
+        answerer = self.answerer()
+        papers = [
+            PaperComparison(
+                doc_id=doc.id,
+                title=doc.title,
+                response=answerer.ask(question, top_k=top_k,
+                                      filters=Filters(doc_ids=[doc.id]), check=check),
+            )
+            for doc in docs
+        ]
+        return CompareResponse(dimension=dimension.strip(), question=question, papers=papers)
 
     def ask_stream(self, question: str, top_k: int | None = None,
                    filters: Filters | None = None,
