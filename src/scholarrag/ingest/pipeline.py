@@ -1,4 +1,4 @@
-"""Folder / file ingestion: extract, dedupe by hash, chunk, register (FR-1..3, NFR-3)."""
+"""Folder / file ingestion: extract, dedupe by hash, chunk, register (FR-1..3, FR-7, NFR-3)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,8 @@ from pathlib import Path
 
 from scholarrag.config import ChunkingConfig
 from scholarrag.ingest.chunking import chunk_document
-from scholarrag.ingest.pdf import extract_pdf, sha256_file
+from scholarrag.ingest.pdf import ExtractedPDF, extract_pdf, sha256_file
+from scholarrag.ingest.text import TEXT_SUFFIXES, extract_text_file
 from scholarrag.logs import get_logger
 from scholarrag.models import Chunk, DocumentInfo
 from scholarrag.storage.registry import Registry
@@ -39,8 +40,22 @@ def doc_id_for(file_hash: str) -> str:
     return f"d_{file_hash[:12]}"
 
 
-def find_pdfs(folder: Path) -> list[Path]:
-    return sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() == ".pdf")
+SUPPORTED_SUFFIXES = (".pdf", *TEXT_SUFFIXES)
+
+
+def is_supported(path: Path) -> bool:
+    return path.suffix.lower() in SUPPORTED_SUFFIXES
+
+
+def extract_document(path: Path) -> ExtractedPDF:
+    """Extract any supported input: PDFs page by page, text formats as one page (FR-7)."""
+    if path.suffix.lower() in TEXT_SUFFIXES:
+        return extract_text_file(path)
+    return extract_pdf(path)
+
+
+def find_documents(folder: Path) -> list[Path]:
+    return sorted(p for p in folder.rglob("*") if p.is_file() and is_supported(p))
 
 
 class Ingestor:
@@ -53,7 +68,7 @@ class Ingestor:
         for path in paths:
             try:
                 self._ingest_one(path, tags or [], report)
-            except Exception as exc:  # bad PDFs are logged and skipped, never fatal
+            except Exception as exc:  # bad files are logged and skipped, never fatal
                 report.failed[str(path)] = f"{type(exc).__name__}: {exc}"
                 log.warning("ingest_failed", extra={"path": str(path), "error": str(exc)})
         log.info("ingest_done", extra=report.summary())
@@ -62,7 +77,7 @@ class Ingestor:
     def ingest_folder(self, folder: Path, tags: list[str] | None = None) -> IngestReport:
         if not folder.is_dir():
             raise FileNotFoundError(f"not a folder: {folder}")
-        return self.ingest_paths(find_pdfs(folder), tags)
+        return self.ingest_paths(find_documents(folder), tags)
 
     def _ingest_one(self, path: Path, tags: list[str], report: IngestReport) -> None:
         file_hash = sha256_file(path)
@@ -70,7 +85,7 @@ class Ingestor:
             report.skipped_duplicates.append(str(path))
             log.info("ingest_duplicate", extra={"path": str(path)})
             return
-        extracted = extract_pdf(path)
+        extracted = extract_document(path)
         doc_id = doc_id_for(file_hash)
         has_text = extracted.has_text
         chunks = (

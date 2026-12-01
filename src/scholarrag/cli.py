@@ -67,10 +67,12 @@ def main(
 @app.command()
 def ingest(
     ctx: typer.Context,
-    folder: Annotated[Path, typer.Argument(help="Folder of PDFs (searched recursively).")],
+    folder: Annotated[Path, typer.Argument(
+        help="Folder of documents (.pdf, .md, .markdown, .txt, .tex; searched recursively).")],
     tag: Annotated[list[str] | None, typer.Option("--tag", "-t", help="Tag to attach.")] = None,
 ) -> None:
-    """Add PDFs to the corpus. Duplicates are skipped; bad files are logged and skipped."""
+    """Add documents to the corpus (PDF, Markdown, TXT, LaTeX). Other files in the folder are
+    ignored. Duplicates are skipped; bad files are logged and skipped."""
     try:
         report = _service(ctx).ingest(folder, tags=tag or [])
     except (FileNotFoundError, IndexMismatchError) as exc:
@@ -91,7 +93,7 @@ def ingest(
 def index_cmd(
     ctx: typer.Context,
     rechunk: Annotated[bool, typer.Option(
-        "--rechunk", help="Re-extract and re-chunk all PDFs first (after changing `chunking`)."
+        "--rechunk", help="Re-extract and re-chunk all documents first (after changing `chunking`)."
     )] = False,
     strategy: Annotated[str | None, typer.Option(help="Chunking strategy: fixed or section.")]
     = None,
@@ -106,7 +108,7 @@ def index_cmd(
         typer.echo(f"Re-chunked {report.documents} documents into {report.chunks} chunks "
                    f"({svc.settings.chunking.strategy}).")
         for path in report.missing:
-            typer.echo(f"  kept old chunks, source PDF missing or changed: {path}")
+            typer.echo(f"  kept old chunks, source file missing or changed: {path}")
         if strategy and strategy != load_settings(ctx.obj.get("config")).chunking.strategy:
             typer.secho(f"Note: your config still says chunking.strategy: "
                         f"{load_settings(ctx.obj.get('config')).chunking.strategy}; set it to "
