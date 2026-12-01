@@ -99,7 +99,7 @@ def test_authors_latex_accents_to_unicode() -> None:
 
 def test_authors_suffix_form() -> None:
     (e,) = parse_bibtex("@article{k, author = {Smith, Jr, John}}")
-    assert e.authors == ("John Jr Smith",)
+    assert e.authors == ("John Smith Jr",)
 
 
 @pytest.mark.parametrize(
@@ -155,6 +155,16 @@ def test_link_doi_beats_title() -> None:
             DocCandidate("d2", "Different Words Entirely")]
     res = link_entries([_entry("k", "Different Words Entirely", doi="10.1/x")], docs)
     assert list(res.links) == ["d1"] and res.how == {"d1": "doi"}
+
+
+def test_link_doi_entry_wins_over_earlier_title_only_entry() -> None:
+    docs = [DocCandidate("d", "Attention Is All You Need", doi="10.1/attn")]
+    title_only = _entry("a", "Attention Is All You Need")
+    by_doi = _entry("b", "Attention Is All You Need", doi="10.1/attn")
+    res = link_entries([title_only, by_doi], docs)
+    assert res.links["d"].key == "b"
+    assert res.how["d"] == "doi"
+    assert [e.key for e in res.unmatched] == ["a"]
 
 
 def test_link_exact_normalized_title() -> None:

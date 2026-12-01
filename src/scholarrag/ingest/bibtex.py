@@ -113,7 +113,11 @@ def _split_authors(raw: str) -> tuple[str, ...]:
             continue
         if "," in part and not protected:  # "Last, First" or "Last, Jr, First"
             pieces = [p.strip() for p in part.split(",")]
-            part = " ".join([*pieces[1:][::-1], pieces[0]])
+            last, rest = pieces[0], pieces[1:]
+            if len(rest) >= 2:  # "Last, Jr, First" -> "First Last Jr"
+                part = " ".join([*rest[1:], last, rest[0]])
+            else:
+                part = " ".join([*rest, last])
         names.append(" ".join(part.split()))
     return tuple(names)
 
@@ -273,8 +277,9 @@ class LinkResult:
 def link_entries(entries: Iterable[BibEntry], docs: Iterable[DocCandidate]) -> LinkResult:
     """Match each entry to at most one document and each document to at most one entry.
 
-    Order of preference: exact DOI, exact normalised title, then the closest title with a
-    similarity ratio of at least 0.92. Titles shorter than 12 characters never close-match.
+    Order of preference, each pass over all entries: exact DOI, exact normalised title,
+    then the closest title with a similarity ratio of at least 0.92. Titles shorter than
+    12 characters never close-match.
     """
     candidates = list(docs)
     by_doi = {d.doi: d for d in candidates if d.doi}
@@ -290,14 +295,19 @@ def link_entries(entries: Iterable[BibEntry], docs: Iterable[DocCandidate]) -> L
         result.how[doc.doc_id] = how
         return True
 
+    # DOI matches go first across all entries, so a title-only entry listed earlier
+    # cannot claim a document that a later entry matches by DOI.
     pending: list[BibEntry] = []
     for e in entries:
-        if e.doi and e.doi in by_doi and take(by_doi[e.doi], e, "doi"):
-            continue
+        if not (e.doi and e.doi in by_doi and take(by_doi[e.doi], e, "doi")):
+            pending.append(e)
+
+    still: list[BibEntry] = []
+    for e in pending:
         norm = normalize_title(e.title) if e.title else ""
-        if norm and norm in by_title and take(by_title[norm], e, "title"):
-            continue
-        pending.append(e)
+        if not (norm and norm in by_title and take(by_title[norm], e, "title")):
+            still.append(e)
+    pending = still
 
     for e in pending:
         norm = normalize_title(e.title) if e.title else ""
