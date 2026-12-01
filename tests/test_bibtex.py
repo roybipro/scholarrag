@@ -57,6 +57,24 @@ def test_parse_skips_string_comment_preamble() -> None:
     assert [e.key for e in parse_bibtex(text)] == ["only"]
 
 
+def test_parse_entry_inside_comment_block_is_ignored() -> None:
+    text = (
+        "@comment{\n  example:\n  @article{commented, title={Not Real}, doi={10.1/x}}\n}\n"
+        "@article{real, title={Kept}}"
+    )
+    assert [e.key for e in parse_bibtex(text)] == ["real"]
+
+
+def test_parse_entry_inside_paren_comment_block_is_ignored() -> None:
+    text = "@comment(see @article{commented, title={Not Real}})\n@article{real, title={Kept}}"
+    assert [e.key for e in parse_bibtex(text)] == ["real"]
+
+
+def test_parse_unclosed_comment_does_not_swallow_later_entries() -> None:
+    text = "@comment{ never closed\n@article{real, title={Kept}}"
+    assert [e.key for e in parse_bibtex(text)] == ["real"]
+
+
 def test_parse_paren_form() -> None:
     (e,) = parse_bibtex("@book(pk, title = {Paren Book}, year = {1999})")
     assert (e.key, e.entry_type, e.title, e.year) == ("pk", "book", "Paren Book", 1999)

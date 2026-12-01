@@ -180,6 +180,18 @@ class _Scanner:
         return "".join(parts)
 
 
+def _matching_closers(text: str, opener: str, closer: str) -> dict[int, int]:
+    """Map each `opener` index to its balanced `closer` index, in one linear pass."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for i, ch in enumerate(text):
+        if ch == opener:
+            stack.append(i)
+        elif ch == closer and stack:
+            pairs[stack.pop()] = i
+    return pairs
+
+
 def parse_bibtex(text: str) -> list[BibEntry]:
     """Parse every entry in `text`. Malformed entries are skipped, not fatal."""
     entries: list[BibEntry] = []
@@ -187,11 +199,20 @@ def parse_bibtex(text: str) -> list[BibEntry]:
     # already covered is not rescanned: malformed input stays linear-time, not quadratic.
     line_starts = [m.start() for m in re.finditer(r"(?m)^[ \t]*@", text)]
     resume = 0
+    closers: dict[str, dict[int, int]] = {}  # built lazily, once per delimiter kind
     for m in re.finditer(r"@\s*([A-Za-z]+)\s*([{(])", text):
         if m.start() < resume:
             continue
         entry_type = m.group(1).lower()
         if entry_type in _SKIP_TYPES:
+            # Skip the whole balanced block, so an `@article{...}` written inside an
+            # `@comment{...}` is not parsed. An unclosed block skips only its opener.
+            delim = m.group(2)
+            if delim not in closers:
+                closers[delim] = _matching_closers(text, delim, "}" if delim == "{" else ")")
+            end = closers[delim].get(m.end() - 1)
+            if end is not None:
+                resume = end + 1
             continue
         close = "}" if m.group(2) == "{" else ")"
         key_m = _KEY.match(text, m.end())
