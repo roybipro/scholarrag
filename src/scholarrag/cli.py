@@ -631,7 +631,8 @@ def claims_rejudge(
     file: Annotated[Path, typer.Argument()] = DEFAULT_LABEL_FILE,
     provider: Annotated[str | None, typer.Option(help="ollama or anthropic.")] = None,
     model: Annotated[str | None, typer.Option(
-        help="LLM judge model, or the NLI model with --nli.")] = None,
+        help="LLM judge model (default: faithfulness.model, else llm.model), "
+        "or the NLI model with --nli.")] = None,
     nli: Annotated[bool, typer.Option(
         "--nli", help="Use the NLI checker (FR-27) instead of an LLM judge.")] = False,
 ) -> None:
@@ -648,7 +649,10 @@ def claims_rejudge(
             judge = NLIJudge(model or f.nli_model, supported=f.nli_supported,
                              partial=f.nli_partial)
         else:
-            judge = LLMJudge(build_llm(settings.llm.model_copy(update=update)))
+            # Start from the eval-time judge (`faithfulness.provider/model`, else the
+            # generator), so a bare rejudge reproduces the labels' original judge.
+            base = settings.faithfulness.judge_llm_config(settings.llm)
+            judge = LLMJudge(build_llm(base.model_copy(update=update)))
         items = load_items(file)
         rejudge(items, judge)
     except LLMError as exc:

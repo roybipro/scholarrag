@@ -10,11 +10,13 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from scholarrag import cli as cli_module
 from scholarrag.cli import app as cli_app
+from scholarrag.config import LLMConfig
 from scholarrag.evaluation.annotation import LabelItem, Passage, load_items, save_items
 from scholarrag.generation import faithfulness as faith
 from scholarrag.generation.faithfulness import CrossEncoderNli, LLMJudge, NLIJudge
-from scholarrag.generation.llm import FakeLLM
+from scholarrag.generation.llm import FakeLLM, LLMError
 from scholarrag.models import Claim, RetrievedChunk
 from scholarrag.service import ScholarRAG
 
@@ -374,6 +376,53 @@ def test_cli_rejudge_nli_model_option_overrides_config(
     assert set(seen) == {"cli/model"}
     assert all("nli:cli/model" in i.auto_labels and "nli:cfg/model" not in i.auto_labels
                for i in load_items(path))
+
+
+def _capture_judge_config(monkeypatch: pytest.MonkeyPatch) -> list[LLMConfig]:
+    seen: list[LLMConfig] = []
+
+    def fake_build(cfg: LLMConfig) -> object:
+        seen.append(cfg)
+        raise LLMError("stop after capturing the judge config")
+
+    monkeypatch.setattr(cli_module, "build_llm", fake_build)
+    return seen
+
+
+def test_cli_rejudge_llm_defaults_to_configured_judge(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("llm:\n  provider: ollama\n  model: generator\n"
+                   "faithfulness:\n  provider: anthropic\n  model: judge\n")
+    seen = _capture_judge_config(monkeypatch)
+    path = tmp_path / "labels.jsonl"
+    _write_items(path)
+    CliRunner().invoke(cli_app, ["--config", str(cfg), "claims", "rejudge", str(path)])
+    assert [(c.provider, c.model) for c in seen] == [("anthropic", "judge")]
+
+
+def test_cli_rejudge_llm_model_option_overrides_configured_judge(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("llm:\n  provider: ollama\n  model: generator\n"
+                   "faithfulness:\n  provider: anthropic\n  model: judge\n")
+    seen = _capture_judge_config(monkeypatch)
+    path = tmp_path / "labels.jsonl"
+    _write_items(path)
+    CliRunner().invoke(cli_app, ["--config", str(cfg), "claims", "rejudge", str(path),
+                                 "--model", "other"])
+    assert [(c.provider, c.model) for c in seen] == [("anthropic", "other")]
+
+
+def test_cli_rejudge_llm_without_judge_config_uses_generator(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    cfg = tmp_path / "cfg.yaml"
+    cfg.write_text("llm:\n  provider: ollama\n  model: generator\n")
+    seen = _capture_judge_config(monkeypatch)
+    path = tmp_path / "labels.jsonl"
+    _write_items(path)
+    CliRunner().invoke(cli_app, ["--config", str(cfg), "claims", "rejudge", str(path)])
+    assert [(c.provider, c.model) for c in seen] == [("ollama", "generator")]
 
 
 def test_cross_encoder_nli_rejects_model_without_entailment_label(
