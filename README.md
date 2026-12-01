@@ -254,3 +254,6 @@ cd web && npm test && npm run build && npm run typecheck
 ```
 
 Papers (`data/`), indexes and `runs/` are git-ignored. Never commit `.env`.
+
+Claude Code users: routine work (running tests, lint fixes, docs, new tests, small UI edits) can be
+delegated to the project subagents in `.claude/agents/`. See [docs/SUBAGENTS.md](docs/SUBAGENTS.md).
