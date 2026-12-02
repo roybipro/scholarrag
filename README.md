@@ -14,7 +14,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M1 Ingest + dense retrieval | FR-1..3, 8, 10..13, 17, 36, 37 | done |
 | M2 Answers with citations | FR-18..21, `ask` | done (Ollama + Anthropic clients) |
 | M3 Evaluation harness | FR-28..31 | done |
-| M4 Faithfulness | FR-24..26 | LLM judge + validation tooling done; **your 100 hand labels still to do** |
+| M4 Faithfulness | FR-24..27 | LLM judge, NLI checker (FR-27) and validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
 | M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library |
 | M7 Research write-up | ablation study, error analysis | tooling done: `ablate`, `errors`, `report`; **your runs and interpretation still to do** |
@@ -35,6 +35,13 @@ ollama pull llama3.1:8b
 
 The first run downloads the embedding model `BAAI/bge-small-en-v1.5` (~130 MB).
 
+Optional, for scanned PDFs (OCR, see Usage):
+
+```bash
+pip install -e ".[ocr]"    # pypdfium2 + pytesseract
+brew install tesseract     # or: apt install tesseract-ocr (the binary must be on PATH)
+```
+
 ## Usage
 
 ```bash
@@ -42,6 +49,7 @@ cp ~/papers/*.pdf data/raw/
 scholarrag ingest data/raw/ --tag thesis        # idempotent; duplicates & bad files are skipped
 scholarrag docs                                  # list doc IDs, years, tags
 scholarrag edit d_3f2a9c1b7e44 --year 2023 -t rag -t hallucination
+scholarrag edit d_3f2a9c1b7e44 -a "Jane Doe" -a "John Smith" --venue "Journal of Examples" --doi 10.1000/xyz123
 
 scholarrag ask "Does hybrid retrieval improve recall over dense retrieval?"
 scholarrag ask "..." --mode hybrid --tag rag -k 8 --json
@@ -58,6 +66,95 @@ Markdown takes the title from front matter `title:` or the first `# ` heading, a
 from `year:` or `date:`. LaTeX takes the title from `\title` and the year from `\date`, and
 `\section` / `\subsection` become numbered headings. This is a light regex conversion, not a
 full TeX parser: macros you define yourself are dropped.
+
+BibTeX: put `.bib` files anywhere under the folder you pass to `scholarrag ingest`, or upload one
+in the web Library (`POST /documents`), which links it against papers already in the library and
+keeps a copy in `data/raw/`. After the papers are added, each entry is linked to a paper that has no entry yet (FR-6). Matching tries
+the DOI first (the entry's DOI against a DOI found in the paper's first-page text), then the
+normalised title, then a close title match (similarity of at least 0.92; titles under 12
+characters only match exactly). One entry goes to at most one paper and the reverse. A linked
+paper takes the entry's title, year, authors, venue (`journal`, `booktitle` or `publisher`, or
+`arXiv`) and DOI, and records the BibTeX key; each link is printed as `@ linked <doc_id> <- <key>`.
+Entries that match no paper are listed on a `? no paper for BibTeX keys` line. Papers already
+linked are not relinked on later ingests, so manual edits survive. Use `edit` to correct
+metadata by hand: `--author` (repeatable) replaces the whole author list, and `--venue` and
+`--doi` set those fields. Existing databases gain the new columns automatically on first open.
+The parser covers the BibTeX that reference managers export; `@string` macros are skipped, not
+expanded.
+
+OCR (FR-5): PDF pages with no text layer are read with Tesseract when `ocr.enabled` is `true`
+(or `SCHOLARRAG_OCR__ENABLED=true`). Only pages with fewer than 20 non-space characters are
+OCR'd; the other pages keep their text. `ocr.language` takes Tesseract codes (default `eng`,
+e.g. `eng+deu`) and `ocr.dpi` sets the render resolution (default `200`, 72–600). If OCR is off,
+scanned PDFs are kept and flagged `no_text_layer`. If it is on but the `ocr` extra or the
+Tesseract binary is missing, one warning is logged per ingest run and the same fallback applies.
+The ingest summary gains an `ocr_used` count (documents with at least one OCR'd page), and web
+uploads note when a paper's text came from OCR.
+
+Papers added as `no_text_layer` before OCR was on are not fixed by re-ingesting (the file is
+skipped as a duplicate) or by `index --rechunk`. Use `scholarrag ocr` instead: it OCRs and
+indexes them, keeps their document IDs, and replaces the title only if it was the file-name
+fallback. It needs `ocr.enabled: true`, the `ocr` extra and Tesseract, and exits with a message
+otherwise. Limits: `ocr.max_pages` (default `200` per document; later pages stay without text)
+and `ocr.timeout_s` (default `60` s per page). Rendered pages are capped at 8000 px per side.
+
+### Comparing papers (`POST /compare`)
+
+Asks the same question about one dimension of each paper, one paper at a time. Retrieval is
+limited to that paper, so every answer cites only its own paper. The response has the same
+`QueryResponse` body as `POST /query` for each paper. The API must be running (`scholarrag serve`).
+This is separate from the `scholarrag compare` CLI command, which compares evaluation runs.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/compare \
+  -H "Content-Type: application/json" \
+  -d '{
+        "doc_ids": ["d_3f2a9c1b7e44", "d_8b1e0a6c2f97"],
+        "dimension": "evaluation metric",
+        "top_k": 5,
+        "check": true
+      }'
+```
+
+- `doc_ids`: 2 to 10 IDs (duplicates are dropped; IDs are listed by `scholarrag docs`).
+- `dimension`: 1 to 200 characters, e.g. `dataset`. The question sent for each paper is
+  `What does this paper report about {dimension}?`.
+- `top_k` (optional, 1 to 50): chunks retrieved per paper. Omit it to use the configured value.
+- `check` (optional): run the faithfulness check. Omit it to use `faithfulness.enabled`.
+
+Trimmed response shape:
+
+```json
+{
+  "dimension": "evaluation metric",
+  "question": "What does this paper report about evaluation metric?",
+  "papers": [
+    {
+      "doc_id": "d_3f2a9c1b7e44",
+      "title": "...",
+      "response": {
+        "question": "What does this paper report about evaluation metric?",
+        "answer": "... [1]",
+        "refused": false,
+        "citations": [{"index": 1, "doc_id": "d_3f2a9c1b7e44", "title": "...", "page": 4, "chunk_id": "...", "quote": "..."}],
+        "claims": [...],
+        "faithfulness": 1.0,
+        "retrieved_chunks": [...],
+        "latency_ms": {...}
+      }
+    }
+  ]
+}
+```
+
+Errors:
+
+| Status | Cause |
+|---|---|
+| 422 | `dimension` is blank, fewer than two distinct `doc_ids`, or a field is out of range |
+| 404 | A `doc_id` is not in the library (`no document <id>`) |
+| 503 | The LLM call failed |
+| 409 | The stored index was built with a different embedding model; run `scholarrag index` |
 
 ### Web UI (M6)
 
@@ -179,6 +276,32 @@ scholarrag claims agreement -o docs/faithfulness-validation.md     # κ (3-way +
 - Set `faithfulness.model` in the config to judge with a different model than the generator.
 - The label file contains paper text, so it lives in git-ignored `data/labels/`. The
   agreement report has no paper text and is safe to commit.
+
+### NLI faithfulness checker (FR-27)
+
+`faithfulness.checker` is `llm` by default. Set it to `nli` to label claims with a local NLI
+cross-encoder instead. It makes no LLM calls, so it is cheap enough to run on every answer.
+
+```bash
+SCHOLARRAG_FAITHFULNESS__CHECKER=nli scholarrag ask "..."   # or set checker: nli in the config
+```
+
+- `faithfulness.nli_model` (default `cross-encoder/nli-deberta-v3-xsmall`) is downloaded on
+  first use, like the embedding model.
+- Each cited passage is scored on its own. A claim with several citations also gets their
+  concatenation scored. The best entailment probability decides the label: at least
+  `nli_supported` (0.5) is `supported`, at least `nli_partial` (0.2) is `partially_supported`,
+  otherwise `unsupported`.
+- To compare the two judges on your hand labels, label the same claims with NLI, then compare
+  kappas:
+
+```bash
+scholarrag claims rejudge --nli                              # NLI labels on data/labels/claims.jsonl
+scholarrag claims agreement -o docs/faithfulness-validation.md   # kappa per judge
+```
+
+`--model` with `--nli` sets the NLI model instead of an LLM. As above, report agreement with
+your hand labels before quoting any faithfulness number from either judge.
 
 ## Configuration
 

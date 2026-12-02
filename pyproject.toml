@@ -28,6 +28,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# OCR for scanned PDFs (FR-5); also needs the Tesseract binary on PATH.
+ocr = [
+    "pypdfium2>=4.30",
+    "pytesseract>=0.3.10",
+]
 dev = [
     "pytest>=8.2",
     "pytest-cov>=5.0",
@@ -45,6 +50,7 @@ packages = ["src/scholarrag"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["perf: performance / latency checks (PRD NFR-2)"]
 
 [tool.coverage.run]
 source = ["scholarrag"]
@@ -64,5 +70,5 @@ mypy_path = "src"
 packages = ["scholarrag"]
 
 [[tool.mypy.overrides]]
-module = ["faiss", "faiss.*", "rank_bm25", "sentence_transformers", "sentence_transformers.*", "pypdf", "pypdf.*"]
+module = ["faiss", "faiss.*", "rank_bm25", "sentence_transformers", "sentence_transformers.*", "pypdf", "pypdf.*", "pypdfium2", "pypdfium2.*", "pytesseract", "pytesseract.*"]
 ignore_missing_imports = true

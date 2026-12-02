@@ -89,6 +89,12 @@ class LLMConfig(BaseModel):
 
 class FaithfulnessConfig(BaseModel):
     enabled: bool = True
+    # "llm" = LLM-as-judge (FR-24); "nli" = a local NLI cross-encoder, no LLM calls (FR-27).
+    checker: Literal["llm", "nli"] = "llm"
+    nli_model: str = "cross-encoder/nli-deberta-v3-xsmall"
+    # Entailment probability needed for `supported` / `partially_supported` (NLI only).
+    nli_supported: float = Field(default=0.5, ge=0.0, le=1.0)
+    nli_partial: float = Field(default=0.2, ge=0.0, le=1.0)
     # Optional separate judge model, so the generator does not grade its own answers.
     # Unset fields fall back to the `llm` section.
     provider: LLMProvider | None = None
@@ -97,6 +103,16 @@ class FaithfulnessConfig(BaseModel):
     def judge_llm_config(self, base: LLMConfig) -> LLMConfig:
         update = {k: v for k, v in {"provider": self.provider, "model": self.model}.items() if v}
         return base.model_copy(update=update)
+
+
+class OcrConfig(BaseModel):
+    # OCR for PDF pages without a text layer (FR-5). Needs `pip install -e ".[ocr]"` and the
+    # Tesseract binary; when off or unavailable, scanned PDFs are flagged `no_text_layer`.
+    enabled: bool = False
+    language: str = "eng"  # Tesseract language code(s), e.g. "eng+deu"
+    dpi: int = Field(default=200, ge=72, le=600)
+    max_pages: int = Field(default=200, ge=1)  # pages OCR'd per document
+    timeout_s: float = Field(default=60.0, gt=0)  # per page
 
 
 class ApiConfig(BaseModel):
@@ -119,6 +135,7 @@ class Settings(BaseSettings):
     rerank: RerankConfig = RerankConfig()
     llm: LLMConfig = LLMConfig()
     faithfulness: FaithfulnessConfig = FaithfulnessConfig()
+    ocr: OcrConfig = OcrConfig()
     api: ApiConfig = ApiConfig()
     seed: int = 42
 

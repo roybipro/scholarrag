@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -21,12 +21,13 @@ from scholarrag.evaluation.runner import load_run
 from scholarrag.generation.llm import LLMError
 from scholarrag.ingest.pipeline import SUPPORTED_SUFFIXES, is_supported
 from scholarrag.logs import get_logger, setup_logging
-from scholarrag.models import Chunk, DocumentInfo, Filters, QueryResponse
+from scholarrag.models import Chunk, CompareResponse, DocumentInfo, Filters, QueryResponse
 from scholarrag.retrieval.index import IndexMismatchError
 from scholarrag.service import ScholarRAG
 
 log = get_logger("api")
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_BIB_BYTES = 5 * 1024 * 1024  # a .bib is text; anything bigger is a mistake or abuse
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -37,16 +38,30 @@ class QueryRequest(BaseModel):
     check: bool | None = None
 
 
+class CompareRequest(BaseModel):
+    doc_ids: list[str] = Field(min_length=2, max_length=10)
+    dimension: str = Field(min_length=1, max_length=200)  # e.g. "dataset", "evaluation metric"
+    top_k: int | None = Field(default=None, gt=0, le=50)
+    check: bool | None = None
+
+
 class UploadResult(BaseModel):
-    status: str
+    status: str  # indexed | no_text_layer | duplicate | failed | linked (for .bib uploads)
     document: DocumentInfo | None = None
     error: str | None = None
+    bib_linked: dict[str, str] = Field(default_factory=dict)  # doc_id -> BibTeX key
+    bib_unmatched: list[str] = Field(default_factory=list)
+    ocr: bool = False  # True when some pages' text came from OCR (FR-5)
 
 
 class DocumentUpdate(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=500)
     year: int | None = Field(default=None, ge=1000, le=3000)
     tags: list[str] | None = None
+    authors: list[Annotated[str, Field(max_length=200)]] | None = Field(
+        default=None, max_length=200)
+    venue: str | None = Field(default=None, max_length=500)
+    doi: str | None = Field(default=None, max_length=200)
 
 
 class ChunkContext(BaseModel):
@@ -90,12 +105,27 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
     @app.post("/documents", response_model=UploadResult, status_code=201)
     async def upload(file: UploadFile = File(...)) -> UploadResult:  # noqa: B008
         name = file.filename or "upload.pdf"
-        if not is_supported(Path(name)):
-            raise HTTPException(415, f"supported file types: {', '.join(SUPPORTED_SUFFIXES)}")
+        is_bib = Path(name).suffix.lower() == ".bib"
+        if not (is_supported(Path(name)) or is_bib):
+            raise HTTPException(
+                415, f"supported file types: {', '.join((*SUPPORTED_SUFFIXES, '.bib'))}"
+            )
         data = await file.read(MAX_UPLOAD_BYTES + 1)
         if len(data) > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "file too large")
         digest = hashlib.sha256(data).hexdigest()
+        if is_bib and len(data) > MAX_BIB_BYTES:
+            raise HTTPException(413, ".bib file too large")
+        if is_bib:
+            # Kept next to the papers so a later `scholarrag ingest <raw_dir>` relinks too.
+            raw_dir = svc.settings.paths.raw_dir
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            target = raw_dir / f"{digest[:8]}_{_SAFE_NAME.sub('_', Path(name).name)[-120:]}"
+            if not target.exists():  # same content re-uploaded: don't store another copy
+                target.write_bytes(data)
+            report = await run_in_threadpool(svc.link_bibtex, [target])
+            return UploadResult(status="linked", bib_linked=report.bib_linked,
+                                bib_unmatched=report.bib_unmatched)
         if svc.registry.has_hash(digest):
             return UploadResult(status="duplicate")
         raw_dir = svc.settings.paths.raw_dir
@@ -107,7 +137,8 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
             target.unlink(missing_ok=True)
             return UploadResult(status="failed", error=next(iter(report.failed.values())))
         doc = report.added[0] if report.added else None
-        return UploadResult(status=doc.status if doc else "duplicate", document=doc)
+        return UploadResult(status=doc.status if doc else "duplicate", document=doc,
+                            ocr=bool(report.ocr_used))
 
     def _doc(doc_id: str) -> DocumentInfo:
         doc = svc.registry.get_document(doc_id)
@@ -123,7 +154,9 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
     def update_document(doc_id: str, req: DocumentUpdate) -> DocumentInfo:
         _doc(doc_id)
         tags = None if req.tags is None else sorted({t.strip() for t in req.tags if t.strip()})
+        authors = None if req.authors is None else [a.strip() for a in req.authors if a.strip()]
         updated = svc.registry.update_document(doc_id, title=req.title, year=req.year,
+                                               authors=authors, venue=req.venue, doi=req.doi,
                                                tags=tags)
         assert updated is not None
         return updated
@@ -197,9 +230,21 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.post("/compare")
-    def compare() -> None:
-        raise HTTPException(501, "paper comparison (P1) is not implemented in v1")
+    @app.post("/compare", response_model=CompareResponse)
+    def compare(req: CompareRequest) -> CompareResponse:
+        """Compare papers on one dimension: one cited answer per paper."""
+        if not req.dimension.strip():
+            raise HTTPException(422, "dimension must not be blank")
+        if len(set(req.doc_ids)) < 2:
+            raise HTTPException(422, "compare needs at least two different documents")
+        try:
+            return svc.compare(req.doc_ids, req.dimension, top_k=req.top_k, check=req.check)
+        except KeyError as exc:
+            raise HTTPException(404, f"no document {exc.args[0]}") from exc
+        except LLMError as exc:
+            raise HTTPException(503, str(exc)) from exc
+        except IndexMismatchError as exc:
+            raise HTTPException(409, str(exc)) from exc
 
     @app.post("/eval/run")
     def eval_run(req: EvalRequest) -> dict[str, Any]:

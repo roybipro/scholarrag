@@ -303,3 +303,44 @@ def test_api_still_serves_pdf_as_pdf(client: TestClient, service: ScholarRAG) ->
     doc_id = service.registry.list_documents()[0].id
     got = client.get(f"/documents/{doc_id}/pdf")
     assert got.headers["content-type"] == "application/pdf"
+
+
+def test_markdown_to_text_keeps_snake_case_and_strips_emphasis() -> None:
+    body, _, _ = markdown_to_text("foo_bar_baz and _em_ and __strong__")
+    assert body == "foo_bar_baz and em and strong"
+
+
+def test_markdown_to_text_heading_keeps_trailing_hash() -> None:
+    body, _, _ = markdown_to_text("# T\n\n## Learning in C#\n\nbody")
+    assert "Learning in C#" in body
+
+
+def test_markdown_to_text_fenced_comment_is_not_title_and_kept() -> None:
+    body, title, _ = markdown_to_text("```\n# comment\nx_y = 1\n```\n\n# Real Title\n\nbody")
+    assert title == "Real Title"
+    assert "# comment\nx_y = 1" in body
+
+
+def test_latex_to_text_double_backslash_is_newline() -> None:
+    body, _, _ = latex_to_text("a\\\\b")
+    assert body == "a\nb"
+
+
+@pytest.mark.parametrize("line", ["[" * 200_000, "[a](" * 50_000, "<" * 200_000,
+                                  "*a" * 100_000, "![" * 100_000])
+def test_markdown_to_text_hostile_lines_are_fast(line: str) -> None:
+    """A single line of "[" took ~15 min before the link regex was bounded (security review)."""
+    import time
+
+    from scholarrag.ingest.text import markdown_to_text
+
+    start = time.perf_counter()
+    markdown_to_text(line)
+    assert time.perf_counter() - start < 5.0
+
+
+def test_markdown_to_text_link_url_with_parentheses() -> None:
+    from scholarrag.ingest.text import markdown_to_text
+
+    body, _, _ = markdown_to_text("See [the docs](https://x.io/a_(b)) and ![fig](f.png).")
+    assert body.strip() == "See the docs and fig."

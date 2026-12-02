@@ -63,7 +63,7 @@ def run_ablation(
                     "chunking": {"strategy": strategy},
                 })
                 cond_svc = ScholarRAG(settings, embedder=svc.embedder, llm=svc._llm,
-                                      judge_llm=svc._judge_llm)
+                                      judge_llm=svc._judge_llm, checker=svc._checker)
                 report = cond_svc.rechunk()
                 if report.missing:
                     missing[strategy] = report.missing

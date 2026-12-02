@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from pypdf import PdfReader
@@ -32,6 +32,7 @@ class ExtractedPDF:
     title: str
     pages: list[str]  # index 0 = page 1
     year: int | None  # heuristic (PDF creation date); user-editable later
+    ocr_pages: list[int] = field(default_factory=list)  # 0-based pages whose text is OCR (FR-5)
 
     @property
     def has_text(self) -> bool:
@@ -54,7 +55,7 @@ def clean_text(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
-def _guess_title(meta_title: str | None, first_page: str, fallback: str) -> str:
+def guess_title(meta_title: str | None, first_page: str, fallback: str) -> str:
     if meta_title and len(meta_title.strip()) > 3 and not meta_title.lower().startswith(
         ("microsoft word", "untitled")
     ):
@@ -95,5 +96,5 @@ def extract_pdf(path: Path) -> ExtractedPDF:
     if meta:
         raw = meta.get("/CreationDate")
         raw_date = str(raw) if raw else None
-    title = _guess_title(meta_title, pages[0] if pages else "", path.stem)
+    title = guess_title(meta_title, pages[0] if pages else "", path.stem)
     return ExtractedPDF(title=title, pages=pages, year=_guess_year(raw_date))

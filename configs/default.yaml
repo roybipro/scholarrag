@@ -61,6 +61,17 @@ faithfulness:
   enabled: true            # LLM-as-judge claim checking (FR-24..26)
   provider: null           # judge provider; null = same as llm.provider
   model: null              # e.g. a different model, so the generator does not grade itself
+  checker: llm             # llm = LLM-as-judge; nli = local NLI cross-encoder, no LLM calls (FR-27)
+  nli_model: cross-encoder/nli-deberta-v3-xsmall
+  nli_supported: 0.5       # entailment probability for `supported` (nli only)
+  nli_partial: 0.2         # ... and for `partially_supported`
+
+ocr:
+  enabled: false           # OCR pages with no text layer (FR-5); needs the `ocr` extra + Tesseract
+  language: eng            # Tesseract language code(s), e.g. eng+deu
+  dpi: 200                 # render resolution for OCR
+  max_pages: 200           # pages OCR'd per document; the rest stay without text
+  timeout_s: 60            # per-page Tesseract timeout
 
 api:
   cors_origins:            # browser origins allowed to call the API (web UI dev server)

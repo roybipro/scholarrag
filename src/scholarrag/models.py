@@ -20,6 +20,11 @@ class DocumentInfo(BaseModel):
     status: DocStatus = "indexed"
     num_pages: int = 0
     num_chunks: int = 0
+    # Bibliographic metadata, filled from a linked BibTeX entry (FR-6).
+    authors: list[str] = Field(default_factory=list)
+    venue: str | None = None
+    doi: str | None = None
+    bibtex_key: str | None = None
 
 
 class Chunk(BaseModel):
@@ -81,3 +86,19 @@ class QueryResponse(BaseModel):
     faithfulness: float | None = None
     retrieved_chunks: list[RetrievedChunk] = Field(default_factory=list)
     latency_ms: dict[str, float] = Field(default_factory=dict)
+
+
+class PaperComparison(BaseModel):
+    """One paper's answer on the compared dimension (retrieval restricted to that paper)."""
+
+    doc_id: str
+    title: str
+    response: QueryResponse
+
+
+class CompareResponse(BaseModel):
+    """`POST /compare`: the same question asked of each paper separately."""
+
+    dimension: str
+    question: str
+    papers: list[PaperComparison] = Field(default_factory=list)
