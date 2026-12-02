@@ -107,6 +107,10 @@ column is added with default `false`). Papers OCR'd before this change are not f
 run `scholarrag index --rechunk` with `ocr.enabled: true`, or `scholarrag ocr` for papers still
 marked `no_text_layer`.
 
+### REST API
+
+Every `POST`, `PATCH` and `DELETE` request must send the header `x-scholarrag-client` (any value), or the API returns 403. This blocks cross-site request forgery: a site you visit cannot make your browser upload, edit or delete papers, because a custom header is only sent cross-origin after a CORS preflight, and that passes only for origins in `api.cors_origins`. If the web UI runs on another origin, add it to `api.cors_origins`. Requests without an `Origin` header (curl, scripts) need only the header.
+
 ### Comparing papers (`POST /compare`)
 
 Asks the same question about one dimension of each paper, one paper at a time. Retrieval is
@@ -117,6 +121,7 @@ This is separate from the `scholarrag compare` CLI command, which compares evalu
 ```bash
 curl -s -X POST http://127.0.0.1:8000/compare \
   -H "Content-Type: application/json" \
+  -H 'x-scholarrag-client: cli' \
   -d '{
         "doc_ids": ["d_3f2a9c1b7e44", "d_8b1e0a6c2f97"],
         "dimension": "evaluation metric",

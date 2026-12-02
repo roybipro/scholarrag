@@ -1,4 +1,4 @@
-import { API_URL, ApiError, type QueryRequest, type StreamEvent } from "./api";
+import { API_URL, ApiError, CSRF_HEADER, type QueryRequest, type StreamEvent } from "./api";
 
 /** Incremental parser for text/event-stream. Feed it decoded text, get complete events. */
 export class SSEParser {
@@ -36,7 +36,7 @@ export async function* streamQuery(
   try {
     res = await fetch(`${API_URL}/query/stream`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", [CSRF_HEADER]: "web" },
       body: JSON.stringify(req),
       signal,
     });

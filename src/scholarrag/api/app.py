@@ -5,15 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from scholarrag import __version__
 from scholarrag.config import load_settings
@@ -83,15 +85,50 @@ class EvalRequest(BaseModel):
     name: str | None = None
 
 
+# Header every state-changing request must carry. Browsers only let a page send a custom
+# header cross-origin after a CORS preflight, which passes only for `api.cors_origins`, so a
+# malicious site can't make a visitor's browser upload, edit or delete papers (CSRF).
+CSRF_HEADER = "x-scholarrag-client"
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+class CsrfGuard:
+    """Reject unsafe requests that lack CSRF_HEADER or come from a browser origin that is
+    not allowed. Plain ASGI (not BaseHTTPMiddleware) so streamed answers are not buffered."""
+
+    def __init__(self, app: ASGIApp, allowed_origins: Sequence[str]) -> None:
+        self.app = app
+        self.allowed = {o.rstrip("/") for o in allowed_origins}
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] not in _SAFE_METHODS:
+            headers = Headers(scope=scope)
+            origin = headers.get("origin")
+            if CSRF_HEADER not in headers:
+                reason = f"missing {CSRF_HEADER} header"
+            elif origin is not None and origin.rstrip("/") not in self.allowed:
+                reason = f"origin {origin} is not in api.cors_origins"
+            else:
+                reason = None
+            if reason is not None:
+                log.warning("csrf_rejected", extra={"path": scope["path"], "reason": reason})
+                response = JSONResponse({"detail": f"Forbidden: {reason}"}, status_code=403)
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 def create_app(service: ScholarRAG | None = None) -> FastAPI:
     setup_logging("INFO")
     svc = service or ScholarRAG(load_settings())
     app = FastAPI(title="ScholarRAG", version=__version__)
+    # Added first so CORS wraps it: preflights and 403s still get CORS headers.
+    app.add_middleware(CsrfGuard, allowed_origins=svc.settings.api.cors_origins)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=svc.settings.api.cors_origins,
         allow_methods=["GET", "POST", "PATCH", "DELETE"],
-        allow_headers=["content-type"],
+        allow_headers=["content-type", CSRF_HEADER],
     )
 
     @app.get("/health")

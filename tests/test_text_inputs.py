@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from scholarrag.api.app import create_app
+from scholarrag.api.app import CSRF_HEADER, create_app
 from scholarrag.ingest.pipeline import (
     SUPPORTED_SUFFIXES,
     extract_document,
@@ -275,7 +275,7 @@ def test_ask_over_markdown_cites_md_doc(mixed_service: ScholarRAG) -> None:
 @pytest.fixture
 def client(service: ScholarRAG, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     monkeypatch.chdir(tmp_path)
-    return TestClient(create_app(service))
+    return TestClient(create_app(service), headers={CSRF_HEADER: "1"})
 
 
 def test_api_upload_markdown_indexed(client: TestClient) -> None:

@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from scholarrag.api.app import create_app
+from scholarrag.api.app import CSRF_HEADER, create_app
 from scholarrag.config import LLMConfig, with_overrides
 from scholarrag.generation.llm import AnthropicClient, FakeLLM, LLMError, OllamaClient
 from scholarrag.service import ScholarRAG
@@ -150,7 +150,7 @@ def test_anthropic_stream(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def client(service: ScholarRAG, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     monkeypatch.chdir(tmp_path)
-    return TestClient(create_app(service))
+    return TestClient(create_app(service), headers={CSRF_HEADER: "1"})
 
 
 def test_query_stream_endpoint(client: TestClient) -> None:

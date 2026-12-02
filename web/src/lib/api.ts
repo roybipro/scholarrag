@@ -105,7 +105,16 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+/** The API rejects state-changing requests (403) unless this header is present. */
+export const CSRF_HEADER = "x-scholarrag-client";
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    const headers = new Headers(init.headers);
+    headers.set(CSRF_HEADER, "web");
+    init = { ...init, headers };
+  }
   let res: Response;
   try {
     res = await fetch(`${API_URL}${path}`, init);

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from scholarrag.api.app import create_app
+from scholarrag.api.app import CSRF_HEADER, create_app
 from scholarrag.cli import app as cli_app
 from scholarrag.config import load_settings
 from scholarrag.service import ScholarRAG
@@ -41,7 +41,7 @@ def test_repo_default_config_loads(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def client(service: ScholarRAG, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> TestClient:
     monkeypatch.chdir(tmp_path)
-    return TestClient(create_app(service))
+    return TestClient(create_app(service), headers={CSRF_HEADER: "1"})
 
 
 def test_api_documents_and_query(client: TestClient, tmp_path: Path) -> None:
