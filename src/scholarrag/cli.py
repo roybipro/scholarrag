@@ -30,6 +30,7 @@ from scholarrag.evaluation.report import build_report, report_latex, report_mark
 from scholarrag.evaluation.variants import parse_variant
 from scholarrag.generation.faithfulness import FaithfulnessChecker, LLMJudge, NLIJudge
 from scholarrag.generation.llm import LLMError, build_llm
+from scholarrag.ingest.ocr import OcrUnavailableError
 from scholarrag.logs import setup_logging
 from scholarrag.models import Filters
 from scholarrag.retrieval.index import IndexMismatchError
@@ -94,6 +95,23 @@ def ingest(
         shown = ", ".join(keys[:10]) + (f" and {len(keys) - 10} more" if len(keys) > 10 else "")
         typer.secho(f"? no paper for BibTeX keys: {shown}", fg=typer.colors.YELLOW)
     typer.echo(json.dumps(report.summary()))
+
+
+@app.command("ocr")
+def ocr_cmd(ctx: typer.Context) -> None:
+    """OCR papers added as "no text layer" before OCR was on, and index them (FR-5).
+    Needs `ocr.enabled: true` and the `ocr` extra plus Tesseract."""
+    svc = _service(ctx)
+    try:
+        report = svc.retry_ocr()
+    except OcrUnavailableError as exc:
+        _fail(str(exc))
+        return
+    typer.echo(f"OCR'd {len(report.fixed)} papers into {report.chunks} chunks.")
+    for doc_id in report.still_empty:
+        typer.echo(f"  still no usable text: {doc_id}")
+    for path in report.missing:
+        typer.echo(f"  skipped, source file missing or changed: {path}")
 
 
 @app.command("index")

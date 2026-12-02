@@ -91,6 +91,13 @@ Tesseract binary is missing, one warning is logged per ingest run and the same f
 The ingest summary gains an `ocr_used` count (documents with at least one OCR'd page), and web
 uploads note when a paper's text came from OCR.
 
+Papers added as `no_text_layer` before OCR was on are not fixed by re-ingesting (the file is
+skipped as a duplicate) or by `index --rechunk`. Use `scholarrag ocr` instead: it OCRs and
+indexes them, keeps their document IDs, and replaces the title only if it was the file-name
+fallback. It needs `ocr.enabled: true`, the `ocr` extra and Tesseract, and exits with a message
+otherwise. Limits: `ocr.max_pages` (default `200` per document; later pages stay without text)
+and `ocr.timeout_s` (default `60` s per page). Rendered pages are capped at 8000 px per side.
+
 ### Comparing papers (`POST /compare`)
 
 Asks the same question about one dimension of each paper, one paper at a time. Retrieval is

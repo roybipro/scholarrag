@@ -154,6 +154,7 @@ class Registry:
         venue: str | None = None,
         doi: str | None = None,
         bibtex_key: str | None = None,
+        status: DocStatus | None = None,
     ) -> DocumentInfo | None:
         """Set the given fields; `None` leaves a field unchanged."""
         with self._s() as s, s.begin():
@@ -174,6 +175,8 @@ class Registry:
                 row.doi = doi
             if bibtex_key is not None:
                 row.bibtex_key = bibtex_key
+            if status is not None:
+                row.status = status
         return self.get_document(doc_id)
 
     def delete_document(self, doc_id: str) -> list[str]:

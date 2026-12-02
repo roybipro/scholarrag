@@ -17,9 +17,9 @@ from scholarrag.generation.answerer import Answerer, StreamEvent
 from scholarrag.generation.faithfulness import FaithfulnessChecker, LLMJudge, NLIJudge
 from scholarrag.generation.llm import LLM, build_llm
 from scholarrag.ingest.chunking import chunk_document
-from scholarrag.ingest.ocr import OcrEngine, TesseractOcr
+from scholarrag.ingest.ocr import OcrEngine, OcrUnavailableError, TesseractOcr
 from scholarrag.ingest.pdf import sha256_file
-from scholarrag.ingest.pipeline import Ingestor, IngestReport
+from scholarrag.ingest.pipeline import Ingestor, IngestReport, extract_document
 from scholarrag.logs import get_logger
 from scholarrag.models import (
     Chunk,
@@ -34,6 +34,16 @@ from scholarrag.retrieval.retriever import Retriever
 from scholarrag.storage.registry import Registry
 
 log = get_logger("service")
+
+
+@dataclass
+class OcrRetryReport:
+    """Outcome of `retry_ocr`: papers flagged no_text_layer, OCR'd after the fact (FR-5)."""
+
+    fixed: list[str] = field(default_factory=list)  # doc IDs now indexed
+    still_empty: list[str] = field(default_factory=list)  # OCR found no usable text
+    missing: list[str] = field(default_factory=list)  # source file moved or changed
+    chunks: int = 0
 
 
 @dataclass
@@ -207,6 +217,46 @@ class ScholarRAG:
             self._save_index()
             log.info("index_rebuilt", extra={"chunks": len(chunks), "model": self.embedder.name})
             return len(chunks)
+
+    def retry_ocr(self) -> OcrRetryReport:
+        """OCR papers that were added as `no_text_layer` before OCR was on (FR-5).
+
+        Re-ingesting them is skipped as a duplicate and `rechunk` only touches indexed papers,
+        so this is the way to make an existing scanned paper searchable. Document IDs stay
+        the same. Raises OcrUnavailableError when OCR is off or not installed.
+        """
+        if self.ocr is None:
+            raise OcrUnavailableError("OCR is off: set ocr.enabled: true in the config")
+        report = OcrRetryReport()
+        with self._lock:
+            _ = self.index
+            added: list[Chunk] = []
+            for doc in self.registry.list_documents():
+                if doc.status != "no_text_layer":
+                    continue
+                path = Path(doc.path)
+                if not path.exists() or sha256_file(path) != doc.file_hash:
+                    report.missing.append(doc.path)
+                    continue
+                extracted = extract_document(path, self.ocr)  # raises if OCR is unavailable
+                chunks = (chunk_document(doc.id, extracted.pages, self.settings.chunking)
+                          if extracted.has_text else [])
+                if not chunks:
+                    report.still_empty.append(doc.id)
+                    continue
+                self.registry.replace_chunks(doc.id, chunks)
+                # Keep a title the user set; replace only the file-name fallback.
+                title = extracted.title if doc.title == path.stem else None
+                self.registry.update_document(doc.id, status="indexed", title=title)
+                added.extend(chunks)
+                report.fixed.append(doc.id)
+                log.info("ocr_retry_fixed", extra={"doc_id": doc.id, "chunks": len(chunks)})
+            report.chunks = len(added)
+            if added:
+                self._note_chunking(True)
+                self._embed_chunks(added)
+                self._save_index()
+        return report
 
     def rechunk(self) -> RechunkReport:
         """Re-extract and re-chunk every document with the current chunking config, keeping
