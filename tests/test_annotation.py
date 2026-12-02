@@ -27,8 +27,10 @@ from scholarrag.evaluation.annotation import (
     sample_items,
     save_items,
 )
+from scholarrag.evaluation.runner import _with_passage
 from scholarrag.generation.faithfulness import JUDGE_SYSTEM, LLMJudge
 from scholarrag.generation.llm import FakeLLM
+from scholarrag.models import Citation, RetrievedChunk
 from scholarrag.service import ScholarRAG
 
 S, P, U = "supported", "partially_supported", "unsupported"
@@ -223,3 +225,116 @@ def test_judge_model_override(make_service, fake_llm: FakeLLM) -> None:  # type:
     cfg = svc.settings.faithfulness.model_copy(update={"model": "judge-x"})
     assert cfg.judge_llm_config(svc.settings.llm).model == "judge-x"
     assert cfg.judge_llm_config(svc.settings.llm).provider == svc.settings.llm.provider
+
+
+# passage snapshots ------------------------------------------------------------
+def _rows(run_dir: Path) -> list[dict[str, object]]:
+    return [json.loads(x) for x in (run_dir / "results.jsonl").read_text().splitlines()]
+
+
+def _write_run(
+    tmp_path: Path, chunk_id: str, snapshot: dict[str, object] | None
+) -> Path:
+    run_dir = tmp_path / "run_hand"
+    run_dir.mkdir()
+    cite: dict[str, object] = {
+        "index": 1, "doc_id": "d", "title": "Stored title", "page": 7,
+        "chunk_id": chunk_id, "quote": "q",
+    }
+    cite.update(snapshot or {})
+    row = {
+        "id": "q1", "question": "what?", "judge": "j",
+        "citations": [cite],
+        "claims": [{"text": "a claim", "citations": [1], "label": S}],
+    }
+    (run_dir / "results.jsonl").write_text(json.dumps(row) + "\n")
+    return run_dir
+
+
+def test_run_eval_saves_cited_chunk_text(service: ScholarRAG, judged_run: Path) -> None:
+    for row in _rows(judged_run):
+        citations = row["citations"]
+        assert isinstance(citations, list) and citations
+        chunks = service.registry.get_chunks([c["chunk_id"] for c in citations])
+        for c in citations:
+            assert c["text"] == chunks[c["chunk_id"]].text
+
+
+def test_collect_claims_uses_snapshot_after_rechunk(
+    service: ScholarRAG, judged_run: Path
+) -> None:
+    before = {i.id: i.passages for i in collect_claims([judged_run], service.registry)}
+    cited = [c for row in _rows(judged_run) for c in row["citations"]]  # type: ignore[attr-defined]
+    chunk_id = cited[0]["chunk_id"]
+    chunk = service.registry.get_chunks([chunk_id])[chunk_id]
+    service.registry.replace_chunks(
+        chunk.doc_id, [chunk.model_copy(update={"text": "REPLACED BY RECHUNK"})]
+    )
+    assert service.registry.get_chunks([chunk_id])[chunk_id].text == "REPLACED BY RECHUNK"
+    after = {i.id: i.passages for i in collect_claims([judged_run], service.registry)}
+    assert after == before
+    assert all(p.text != "REPLACED BY RECHUNK" for ps in after.values() for p in ps)
+
+
+def test_collect_claims_snapshot_survives_deleted_document(
+    service: ScholarRAG, tmp_path: Path
+) -> None:
+    run_dir = _write_run(
+        tmp_path, "gone-chunk", {"text": "snapshot text", "title": "Stored title", "page": 7}
+    )
+    items = collect_claims([run_dir], service.registry)
+    assert [i.passages for i in items] == [
+        [Passage(chunk_id="gone-chunk", title="Stored title", page=7, text="snapshot text")]
+    ]
+
+
+def test_collect_claims_without_snapshot_falls_back_to_registry(
+    service: ScholarRAG, tmp_path: Path
+) -> None:
+    chunk_id = next(iter(service.registry.get_chunks(_some_chunk_ids(service))))
+    chunk = service.registry.get_chunks([chunk_id])[chunk_id]
+    items = collect_claims([_write_run(tmp_path, chunk_id, None)], service.registry)
+    assert len(items) == 1
+    (p,) = items[0].passages
+    assert (p.chunk_id, p.text, p.page) == (chunk_id, chunk.text, chunk.page)
+    assert p.title != "Stored title"
+
+
+def test_collect_claims_without_snapshot_skips_missing_chunk(
+    service: ScholarRAG, tmp_path: Path
+) -> None:
+    assert collect_claims([_write_run(tmp_path, "gone-chunk", None)], service.registry) == []
+
+
+def _some_chunk_ids(service: ScholarRAG) -> list[str]:
+    ids = [r["chunk_id"] for r in _retrieved(service)]
+    assert ids
+    return ids[:1]
+
+
+def _retrieved(service: ScholarRAG) -> list[dict[str, str]]:
+    return [{"chunk_id": c.chunk_id} for c in service.retriever.retrieve("retrieval", top_k=1)]
+
+
+def _rc(chunk_id: str, text: str) -> RetrievedChunk:
+    return RetrievedChunk(chunk_id=chunk_id, doc_id="d", title="T", page=1, text=text,
+                          score=1.0, rank=1)
+
+
+def _cit(index: int, chunk_id: str) -> Citation:
+    return Citation(index=index, doc_id="d", title="T", page=1, chunk_id=chunk_id, quote="q")
+
+
+def test_with_passage_adds_text_when_chunk_matches() -> None:
+    row = _with_passage(_cit(2, "b"), [_rc("a", "first"), _rc("b", "second")])
+    assert row["text"] == "second"
+    assert row["chunk_id"] == "b"
+
+
+@pytest.mark.parametrize(
+    ("index", "chunk_id"), [(0, "a"), (3, "a"), (1, "other")], ids=["zero", "too-high", "mismatch"]
+)
+def test_with_passage_omits_text_when_unmatched(index: int, chunk_id: str) -> None:
+    row = _with_passage(_cit(index, chunk_id), [_rc("a", "first"), _rc("b", "second")])
+    assert "text" not in row
+    assert row == _cit(index, chunk_id).model_dump()

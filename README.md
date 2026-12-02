@@ -278,6 +278,7 @@ scholarrag claims agreement -o docs/faithfulness-validation.md     # κ (3-way +
 ```
 
 - The labeller never shows the judge's label, so your labels stay independent.
+- `eval --generate` stores the full text of each cited passage in `results.jsonl` (the `text` key), as the judge saw it. `claims export` uses that text, so the labeller and `claims rejudge` see the same passages even after `index --rechunk`; chunk IDs are reused, so reading from the library could show different text. Runs made before this change have no stored text, and export falls back to the current library, which is only accurate if nothing was re-chunked since. Re-run `eval --generate` to get snapshots.
 - `--stratify` balances the sample across the judge's labels so rare `unsupported` cases are
   represented; say so when reporting, since it changes the class mix.
 - Binary κ (supported vs not) is the one that matters for the faithfulness score; 3-way κ

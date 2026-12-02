@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ from scholarrag.evaluation.metrics import (
 )
 from scholarrag.generation.answerer import Answerer
 from scholarrag.logs import get_logger
+from scholarrag.models import Citation, RetrievedChunk
 from scholarrag.retrieval.retriever import Retriever
 
 log = get_logger("eval")
@@ -98,7 +100,9 @@ def run_eval(
                 invalid_citations=resp.invalid_citations,
                 claims=[c.model_dump() for c in resp.claims],
                 # [n] in claims indexes these (the answer's own context), not `retrieved`.
-                citations=[c.model_dump() for c in resp.citations],
+                # Each carries the full passage text the judge saw, so `claims export`
+                # stays faithful even after the library is re-chunked.
+                citations=[_with_passage(c, resp.retrieved_chunks) for c in resp.citations],
                 judge=answerer.checker.name if answerer.checker else None,
                 latency_ms=resp.latency_ms,
             )
@@ -108,6 +112,13 @@ def run_eval(
     metrics = summarise(results, settings.retrieval.top_k)
     run_dir = save_run(settings, results, metrics, run_name)
     return run_dir, metrics
+
+
+def _with_passage(c: Citation, context: Sequence[RetrievedChunk]) -> dict[str, Any]:
+    row = c.model_dump()
+    if 1 <= c.index <= len(context) and context[c.index - 1].chunk_id == c.chunk_id:
+        row["text"] = context[c.index - 1].text
+    return row
 
 
 def summarise(results: list[dict[str, Any]], top_k: int) -> dict[str, Any]:

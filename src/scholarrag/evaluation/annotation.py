@@ -58,7 +58,12 @@ def _item_id(claim: str, chunk_ids: Sequence[str]) -> str:
 
 
 def collect_claims(run_dirs: Iterable[Path], registry: Registry) -> list[LabelItem]:
-    """All cited, judged claims from generation runs, deduplicated by (claim, passages)."""
+    """All cited, judged claims from generation runs, deduplicated by (claim, passages).
+
+    Passage text comes from the snapshot the run stored with each citation, which is what the
+    judge saw. Runs from before snapshots fall back to the registry, which is only right if
+    the library has not been re-chunked since (chunk IDs are reused for different text).
+    """
     items: dict[str, LabelItem] = {}
     for run_dir in run_dirs:
         results = run_dir / "results.jsonl"
@@ -70,26 +75,16 @@ def collect_claims(run_dirs: Iterable[Path], registry: Registry) -> list[LabelIt
             row: dict[str, Any] = json.loads(line)
             if "citations" not in row:
                 continue  # retrieval-only run, or a run from before citations were stored
-            by_index = {c["index"]: c["chunk_id"] for c in row["citations"]}
+            by_index: dict[int, dict[str, Any]] = {c["index"]: c for c in row["citations"]}
             judge = row.get("judge") or "judge"
             for claim in row.get("claims", []):
                 if claim.get("label") in (None, "no_citation"):
                     continue
-                chunk_ids = [by_index[n] for n in claim["citations"] if n in by_index]
-                chunks = registry.get_chunks(chunk_ids)
-                if not chunk_ids or len(chunks) != len(set(chunk_ids)):
-                    continue  # document deleted since the run
-                passages = []
-                for cid in chunk_ids:
-                    doc = registry.get_document(chunks[cid].doc_id)
-                    passages.append(
-                        Passage(
-                            chunk_id=cid,
-                            title=doc.title if doc else chunks[cid].doc_id,
-                            page=chunks[cid].page,
-                            text=chunks[cid].text,
-                        )
-                    )
+                cited = [by_index[n] for n in claim["citations"] if n in by_index]
+                chunk_ids = [c["chunk_id"] for c in cited]
+                passages = _passages(cited, registry)
+                if not chunk_ids or passages is None:
+                    continue  # document deleted since an old (snapshot-less) run
                 item_id = _item_id(claim["text"], chunk_ids)
                 existing = items.get(item_id)
                 if existing is None:
@@ -105,6 +100,25 @@ def collect_claims(run_dirs: Iterable[Path], registry: Registry) -> list[LabelIt
                 else:
                     existing.auto_labels.setdefault(judge, claim["label"])
     return list(items.values())
+
+
+def _passages(cited: Sequence[dict[str, Any]], registry: Registry) -> list[Passage] | None:
+    """Passages for cited chunks: the run's snapshot when present, else the registry."""
+    missing = [c["chunk_id"] for c in cited if "text" not in c]
+    chunks = registry.get_chunks(missing) if missing else {}
+    out = []
+    for c in cited:
+        if "text" in c:
+            out.append(Passage(chunk_id=c["chunk_id"], title=c["title"], page=c["page"],
+                               text=c["text"]))
+            continue
+        chunk = chunks.get(c["chunk_id"])
+        if chunk is None:
+            return None
+        doc = registry.get_document(chunk.doc_id)
+        out.append(Passage(chunk_id=chunk.id, title=doc.title if doc else chunk.doc_id,
+                           page=chunk.page, text=chunk.text))
+    return out
 
 
 def sample_items(
