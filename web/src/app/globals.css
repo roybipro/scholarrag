@@ -769,3 +769,12 @@ td.actions button + button {
     scroll-behavior: auto !important;
   }
 }
+
+.ocr-badge {
+  color: var(--pencil);
+  font-size: var(--step--1);
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  padding: 0 0.3em;
+  cursor: help;
+}

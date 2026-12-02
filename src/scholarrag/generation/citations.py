@@ -84,6 +84,7 @@ def resolve_citations(
                 page=chunk.page,
                 chunk_id=chunk.chunk_id,
                 quote=_best_quote(chunk.text, claim_texts),
+                ocr=chunk.ocr,
             )
         )
     return citations, invalid

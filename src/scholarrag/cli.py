@@ -192,7 +192,8 @@ def _print_answer(resp_json: dict[str, Any]) -> None:
     if resp_json["citations"]:
         typer.echo("\nSources:")
         for c in resp_json["citations"]:
-            typer.echo(f"  [{c['index']}] {c['title']}, p.{c['page']}  ({c['chunk_id']})")
+            ocr = " [OCR]" if c.get("ocr") else ""
+            typer.echo(f"  [{c['index']}] {c['title']}, p.{c['page']}{ocr}  ({c['chunk_id']})")
             typer.secho(f"      \"{c['quote']}\"", dim=True)
     if resp_json["invalid_citations"]:
         typer.secho(f"\n! Citation markers with no matching source: "

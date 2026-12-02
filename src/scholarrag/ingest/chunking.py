@@ -4,7 +4,7 @@ one page. The section-aware strategy also never lets a chunk span a section head
 from __future__ import annotations
 
 import itertools
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from scholarrag.config import ChunkingConfig
 from scholarrag.ingest.sections import Heading, detect_headings, section_at, section_matches
@@ -93,7 +93,10 @@ def chunk_pages(
     detect_sections: bool = True,
     min_section_chars: int = 200,
     exclude_sections: Sequence[str] = (),
+    ocr_pages: Collection[int] = (),
 ) -> list[Chunk]:
+    """Chunk `pages`; chunks on a page listed in `ocr_pages` (0-based) are marked `ocr`."""
+    ocr_set = set(ocr_pages)
     headings = detect_headings(pages) if (detect_sections or strategy == "section") else []
     chunks: list[Chunk] = []
     for page_no, page_text in enumerate(pages, start=1):
@@ -123,13 +126,19 @@ def chunk_pages(
                         text=page_text[start:end],
                         char_start=start,
                         char_end=end,
+                        ocr=(page_no - 1) in ocr_set,
                     )
                 )
                 i += 1
     return chunks
 
 
-def chunk_document(doc_id: str, pages: Sequence[str], cfg: ChunkingConfig) -> list[Chunk]:
+def chunk_document(
+    doc_id: str,
+    pages: Sequence[str],
+    cfg: ChunkingConfig,
+    ocr_pages: Collection[int] = (),
+) -> list[Chunk]:
     return chunk_pages(
         doc_id,
         pages,
@@ -139,4 +148,5 @@ def chunk_document(doc_id: str, pages: Sequence[str], cfg: ChunkingConfig) -> li
         detect_sections=cfg.detect_sections,
         min_section_chars=cfg.min_section_chars,
         exclude_sections=cfg.exclude_sections,
+        ocr_pages=ocr_pages,
     )

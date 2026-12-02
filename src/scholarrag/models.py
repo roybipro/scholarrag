@@ -35,6 +35,7 @@ class Chunk(BaseModel):
     text: str
     char_start: int
     char_end: int
+    ocr: bool = False  # text came from OCR of a scanned page, not the PDF text layer (FR-5)
 
 
 class RetrievedChunk(BaseModel):
@@ -47,6 +48,7 @@ class RetrievedChunk(BaseModel):
     score: float
     rank: int
     dense_score: float | None = None
+    ocr: bool = False
 
 
 class Filters(BaseModel):
@@ -67,6 +69,7 @@ class Citation(BaseModel):
     page: int
     chunk_id: str
     quote: str
+    ocr: bool = False  # the quoted page was OCR'd, so the quote may contain recognition errors
 
 
 class Claim(BaseModel):

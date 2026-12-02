@@ -152,6 +152,7 @@ class Retriever:
                     text=chunk.text,
                     score=round(score, 6),
                     rank=rank,
+                    ocr=chunk.ocr,
                     dense_score=(
                         round(dense_scores[cid], 6) if cid in dense_scores else None
                     ),

@@ -7,6 +7,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from sqlalchemy import (
+    Boolean,
     ForeignKey,
     Integer,
     String,
@@ -52,6 +53,9 @@ _ADDED_DOCUMENT_COLUMNS = {
     "doi": "TEXT",
     "bibtex_key": "TEXT",
 }
+_ADDED_CHUNK_COLUMNS = {
+    "ocr": "BOOLEAN NOT NULL DEFAULT 0",
+}
 
 
 class ChunkRow(Base):
@@ -67,6 +71,7 @@ class ChunkRow(Base):
     char_start: Mapped[int] = mapped_column(Integer)
     char_end: Mapped[int] = mapped_column(Integer)
     seq: Mapped[int] = mapped_column(Integer, index=True)
+    ocr: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 def _to_chunk(row: ChunkRow) -> Chunk:
@@ -78,6 +83,7 @@ def _to_chunk(row: ChunkRow) -> Chunk:
         text=row.text,
         char_start=row.char_start,
         char_end=row.char_end,
+        ocr=bool(row.ocr),
     )
 
 
@@ -93,13 +99,15 @@ class Registry:
         return self._session()
 
     def _migrate(self) -> None:
-        """Add columns that newer versions introduced to an older `documents` table."""
-        existing = {c["name"] for c in inspect(self.engine).get_columns("documents")}
-        missing = {k: v for k, v in _ADDED_DOCUMENT_COLUMNS.items() if k not in existing}
-        if missing:
-            with self.engine.begin() as conn:
-                for name, ddl in missing.items():
-                    conn.execute(text(f"ALTER TABLE documents ADD COLUMN {name} {ddl}"))
+        """Add columns that newer versions introduced to older `documents`/`chunks` tables."""
+        for table, added in (("documents", _ADDED_DOCUMENT_COLUMNS),
+                             ("chunks", _ADDED_CHUNK_COLUMNS)):
+            existing = {c["name"] for c in inspect(self.engine).get_columns(table)}
+            missing = {k: v for k, v in added.items() if k not in existing}
+            if missing:
+                with self.engine.begin() as conn:
+                    for name, ddl in missing.items():
+                        conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
     # documents -----------------------------------------------------------
     def has_hash(self, file_hash: str) -> bool:
@@ -209,6 +217,7 @@ class Registry:
                 char_start=c.char_start,
                 char_end=c.char_end,
                 seq=start + offset,
+                ocr=c.ocr,
             )
             for offset, c in enumerate(chunks)
         ]

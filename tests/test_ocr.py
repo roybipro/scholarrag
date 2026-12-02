@@ -10,6 +10,7 @@ import pytest
 
 from scholarrag.config import ChunkingConfig, Settings
 from scholarrag.generation.llm import FakeLLM
+from scholarrag.ingest.chunking import chunk_pages
 from scholarrag.ingest.ocr import (
     MIN_PAGE_CHARS,
     OcrUnavailableError,
@@ -534,3 +535,118 @@ def test_cli_ocr_reports_counts_and_problems(
     assert lines[0].startswith("OCR'd 1 papers into ")
     assert f"  still no usable text: {ids['empty.pdf']}" in lines
     assert f"  skipped, source file missing or changed: {gone}" in lines
+
+
+# OCR provenance flag -----------------------------------------------------
+def test_chunk_pages_marks_only_ocr_pages() -> None:
+    pages = ["first page of plain text " * 4, "second page scanned " * 4, "third page text " * 4]
+    chunks = chunk_pages("d", pages, size=200, overlap=40, ocr_pages={1})
+    assert {c.page for c in chunks} == {1, 2, 3}
+    assert {c.page for c in chunks if c.ocr} == {2}
+    assert all(not c.ocr for c in chunks if c.page != 2)
+
+
+def test_chunk_pages_defaults_to_no_ocr() -> None:
+    chunks = chunk_pages("d", ["some text on a page " * 4], size=200, overlap=40)
+    assert chunks
+    assert [c.ocr for c in chunks] == [False] * len(chunks)
+
+
+def test_ingest_flags_only_scanned_page_chunks(tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "mixed.pdf", [LONG_TEXT, ""])
+    ing = _ingestor(tmp_path, FakeOcr({1: UNIQUE_BODY}))
+    ing.ingest_paths([pdf])
+    chunks = ing.registry.all_chunks()
+    assert {c.page for c in chunks if c.ocr} == {2}
+    assert {c.page for c in chunks if not c.ocr} == {1}
+
+
+def test_registry_migrates_chunks_table_without_ocr_column(tmp_path: Path) -> None:
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    Registry(db)
+    con = sqlite3.connect(db)
+    con.execute("ALTER TABLE chunks DROP COLUMN ocr")
+    cols = [r[1] for r in con.execute("PRAGMA table_info(chunks)")]
+    assert "ocr" not in cols
+    con.commit()
+    con.close()
+    reg = Registry(db)
+    con = sqlite3.connect(db)
+    assert "ocr" in [r[1] for r in con.execute("PRAGMA table_info(chunks)")]
+    con.close()
+    assert reg.all_chunks() == []
+
+
+def test_registry_migration_reads_old_chunk_rows_as_not_ocr(tmp_path: Path) -> None:
+    import sqlite3
+
+    pdf = make_pdf(tmp_path / "n.pdf", [LONG_TEXT * 2])
+    db = tmp_path / "old.db"
+    ing = Ingestor(Registry(db), ChunkingConfig(size=200, overlap=40), None)
+    ing.ingest_paths([pdf])
+    n = len(ing.registry.all_chunks())
+    assert n > 0
+    ing.registry.engine.dispose()
+    con = sqlite3.connect(db)
+    con.execute("ALTER TABLE chunks DROP COLUMN ocr")
+    con.commit()
+    con.close()
+    chunks = Registry(db).all_chunks()
+    assert len(chunks) == n
+    assert [c.ocr for c in chunks] == [False] * n
+
+
+def test_retry_ocr_marks_chunks_as_ocr(settings: Settings, tmp_path: Path) -> None:
+    svc, _, doc_id = _scanned_service(settings, tmp_path)
+    svc.ocr = FakeOcr({0: UNIQUE_BODY})
+    svc.retry_ocr()
+    chunks = svc.registry.chunks_for(doc_id)
+    assert chunks
+    assert [c.ocr for c in chunks] == [True] * len(chunks)
+
+
+def test_rechunk_keeps_ocr_flag(settings: Settings, tmp_path: Path) -> None:
+    pdf = make_pdf(tmp_path / "mixed.pdf", [LONG_TEXT, ""])
+    svc = _service(settings, ocr=FakeOcr({1: UNIQUE_BODY}))
+    svc.ingest(paths=[pdf])
+    svc.rechunk()
+    chunks = svc.registry.all_chunks()
+    assert {c.page for c in chunks if c.ocr} == {2}
+    assert {c.page for c in chunks if not c.ocr} == {1}
+
+
+def _ask_service(settings: Settings, tmp_path: Path) -> ScholarRAG:
+    scanned = make_pdf(tmp_path / "scan.pdf", [""])
+    normal = make_pdf(tmp_path / "normal.pdf",
+                      ["Plain narwhal tusk dentition study with a real text layer."] * 1)
+    svc = ScholarRAG(settings, embedder=HashEmbedder(),
+                     llm=FakeLLM(lambda s, u: "It is stated in the source [1]."),
+                     ocr=FakeOcr({0: UNIQUE_BODY}))
+    svc.ingest(paths=[scanned, normal])
+    return svc
+
+
+def test_answer_citation_carries_ocr_flag(settings: Settings, tmp_path: Path) -> None:
+    svc = _ask_service(settings, tmp_path)
+    ocr_resp = svc.ask("Zeppelin aerodynamics buoyancy treatise", top_k=1, check=False)
+    assert [(c.page, c.ocr) for c in ocr_resp.citations] == [(1, True)]
+    text_resp = svc.ask("narwhal tusk dentition", top_k=1, check=False)
+    assert [(c.page, c.ocr) for c in text_resp.citations] == [(1, False)]
+
+
+def test_print_answer_marks_ocr_citations(
+    settings: Settings, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from scholarrag.cli import _print_answer
+
+    svc = _ask_service(settings, tmp_path)
+    ocr_resp = svc.ask("Zeppelin aerodynamics buoyancy treatise", top_k=1, check=False)
+    _print_answer(ocr_resp.model_dump())
+    assert ", p.1 [OCR]  (" in capsys.readouterr().out
+    text_resp = svc.ask("narwhal tusk dentition", top_k=1, check=False)
+    _print_answer(text_resp.model_dump())
+    out = capsys.readouterr().out
+    assert ", p.1  (" in out
+    assert "[OCR]" not in out
