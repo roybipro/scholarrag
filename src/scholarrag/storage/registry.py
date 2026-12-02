@@ -19,6 +19,7 @@ from sqlalchemy import (
     select,
     text,
 )
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from scholarrag.models import Chunk, DocStatus, DocumentInfo
@@ -91,7 +92,12 @@ class Registry:
     def __init__(self, db_path: Path) -> None:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(f"sqlite:///{db_path}", future=True)
-        Base.metadata.create_all(self.engine)
+        try:
+            Base.metadata.create_all(self.engine)
+        except OperationalError as exc:  # another process created the tables first
+            if "already exists" not in str(exc).lower():
+                raise
+            Base.metadata.create_all(self.engine)
         self._migrate()
         self._session = sessionmaker(self.engine, expire_on_commit=False)
 
@@ -103,11 +109,18 @@ class Registry:
         for table, added in (("documents", _ADDED_DOCUMENT_COLUMNS),
                              ("chunks", _ADDED_CHUNK_COLUMNS)):
             existing = {c["name"] for c in inspect(self.engine).get_columns(table)}
-            missing = {k: v for k, v in added.items() if k not in existing}
-            if missing:
-                with self.engine.begin() as conn:
-                    for name, ddl in missing.items():
+            for name, ddl in added.items():
+                if name in existing:
+                    continue
+                # Another process (say the API server and a CLI command started together) may
+                # add the same column between our check and the ALTER. SQLite then reports a
+                # duplicate column, which means the migration is done, not failed.
+                try:
+                    with self.engine.begin() as conn:
                         conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+                except OperationalError as exc:
+                    if "duplicate column" not in str(exc).lower():
+                        raise
 
     # documents -----------------------------------------------------------
     def has_hash(self, file_hash: str) -> bool:
