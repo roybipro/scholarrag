@@ -119,14 +119,51 @@ class CrossEncoderNli:
         ]
 
 
+# Where a compound claim may be split into parts: semicolons, and clause-joining words.
+_CLAIM_SPLIT = re.compile(r"\s*;\s+|,?\s+(?:and|but|while|whereas|although)\s+", re.IGNORECASE)
+MIN_PART_WORDS = 3  # shorter pieces ("German" in "English and German") are not claims
+MAX_CLAIM_PARTS = 4
+
+
+def split_claim(text: str) -> list[str]:
+    """Split a compound claim into the parts a reader would check separately.
+
+    "X reaches 28.4 BLEU and was trained in one hour" -> ["X reaches 28.4 BLEU",
+    "was trained in one hour"]. Pieces under MIN_PART_WORDS words stay joined to their
+    neighbour, so noun lists ("English and German data") are not split. Returns [text]
+    when there is nothing to split, or the claim would need more than MAX_CLAIM_PARTS parts.
+    """
+    pieces: list[str] = []
+    last = 0
+    for m in _CLAIM_SPLIT.finditer(text):
+        pieces.append(text[last:m.start()])
+        pieces.append(m.group(0))  # keep separators so short pieces can be re-joined verbatim
+        last = m.end()
+    pieces.append(text[last:])
+    parts: list[str] = [pieces[0]]
+    for sep, piece in zip(pieces[1::2], pieces[2::2], strict=True):
+        if len(piece.split()) < MIN_PART_WORDS or len(parts[-1].split()) < MIN_PART_WORDS:
+            parts[-1] += sep + piece
+        else:
+            parts.append(piece)
+    parts = [p.strip().rstrip(".") for p in parts if p.strip()]
+    if len(parts) < 2 or len(parts) > MAX_CLAIM_PARTS:
+        return [text]
+    return parts
+
+
 class NLIJudge:
     """Label claims by the entailment probability of the claim given its cited passages.
 
     Each cited passage is scored on its own, and, when a claim cites several, their
     concatenation too (a claim can need two passages together) as long as it fits the
-    model's input (`MAX_JOINED_PREMISE_CHARS`); the best entailment
-    probability decides: >= `supported` is supported, >= `partial` partially_supported,
-    otherwise unsupported. No LLM call, so it is cheap enough to run on every answer.
+    model's input (`MAX_JOINED_PREMISE_CHARS`); the best entailment probability decides:
+    >= `supported` is supported, >= `partial` partially_supported, otherwise unsupported.
+
+    NLI scores are close to 0 or 1, so one false half sinks a whole compound claim. When a
+    claim is not supported as a whole, its parts (`split_claim`) are scored too, and if any
+    part is supported the claim is partially_supported. A supported claim is never split,
+    so a bad split cannot lower its label. No LLM call, so it is cheap to run on every answer.
     """
 
     def __init__(self, model: str = DEFAULT_NLI_MODEL, *, supported: float = 0.5,
@@ -149,16 +186,25 @@ class NLIJudge:
             joined = "\n\n".join(premises)
             if len(premises) > 1 and len(joined) <= MAX_JOINED_PREMISE_CHARS:
                 premises.append(joined)
-            probs = self.scorer([(p, claim.text) for p in premises])
-            entail = max(row.get("entailment", 0.0) for row in probs)
+            entail = self._best(premises, claim.text)
             label: ClaimLabel = (
                 "supported" if entail >= self.supported
                 else "partially_supported" if entail >= self.partial
                 else "unsupported"
             )
-            out.append(claim.model_copy(update={
-                "label": label, "rationale": f"entailment probability {entail:.2f}"}))
+            rationale = f"entailment probability {entail:.2f}"
+            parts = split_claim(claim.text) if label != "supported" else []
+            if len(parts) > 1:
+                ok = sum(self._best(premises, part) >= self.supported for part in parts)
+                rationale += f"; {ok} of {len(parts)} parts supported"
+                if ok:
+                    label = "partially_supported"
+            out.append(claim.model_copy(update={"label": label, "rationale": rationale}))
         return out
+
+    def _best(self, premises: Sequence[str], hypothesis: str) -> float:
+        probs = self.scorer([(p, hypothesis) for p in premises])
+        return max(row.get("entailment", 0.0) for row in probs)
 
 
 def faithfulness_score(claims: Sequence[Claim]) -> float | None:

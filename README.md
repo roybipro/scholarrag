@@ -309,6 +309,13 @@ SCHOLARRAG_FAITHFULNESS__CHECKER=nli scholarrag ask "..."   # or set checker: nl
   concatenation scored. The best entailment probability decides the label: at least
   `nli_supported` (0.5) is `supported`, at least `nli_partial` (0.2) is `partially_supported`,
   otherwise `unsupported`.
+- NLI scores sit close to 0 or 1, so one false half used to sink a whole compound claim. A claim
+  that is not supported as a whole is now split at semicolons and at `and`, `but`, `while`,
+  `whereas` and `although`, each part is scored, and the claim is `partially_supported` if any
+  part is supported (the rationale reports e.g. `1 of 2 parts supported`). Supported claims are
+  never split, and pieces under 3 words are not split off, so `BLEU and ROUGE` stays whole.
+  The split is a word-based heuristic: a noun list with a long tail ("English and German data
+  for ten days") can still be cut, which only matters when the whole claim already failed.
 - To compare the two judges on your hand labels, label the same claims with NLI, then compare
   kappas:
 

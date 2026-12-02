@@ -451,3 +451,94 @@ def test_nli_judge_skips_joined_premise_over_limit_but_scores_each() -> None:
     chunks = [_chunk(1, big), _chunk(2, "short")]
     judge.label([Claim(text="claim", citations=[1, 2])], chunks)
     assert calls == [[(big, "claim"), ("short", "claim")]]
+
+
+# claim splitting ------------------------------------------------------------------------
+_COMPOUND = "A reaches 28.4 BLEU and was trained in one hour."
+_PART_A = "A reaches 28.4 BLEU"
+_PART_B = "was trained in one hour"
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    (_COMPOUND, [_PART_A, _PART_B]),
+    ("BLEU and ROUGE improve", ["BLEU and ROUGE improve"]),
+    ("X is fast; Y is slow; Z is cheap", ["X is fast", "Y is slow", "Z is cheap"]),
+    ("A reaches 28.4 BLEU AND was trained in one hour", [_PART_A, _PART_B]),
+    ("A reaches 28.4 BLEU, But was trained in one hour", [_PART_A, "was trained in one hour"]),
+    ("a b c; d e f; g h i; j k l; m n o; p q r", ["a b c; d e f; g h i; j k l; m n o; p q r"]),
+    ("A reaches 28.4 BLEU and was trained in one hour and I win",
+     [_PART_A, "was trained in one hour and I win"]),
+    ("A reaches 28.4 BLEU with no separator.", ["A reaches 28.4 BLEU with no separator."]),
+])
+def test_split_claim_table(text: str, expected: list[str]) -> None:
+    assert faith.split_claim(text) == expected
+
+
+def _by_hypothesis(table: dict[str, float],
+                   calls: list[list[tuple[str, str]]] | None = None) -> Any:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        if calls is not None:
+            calls.append(list(pairs))
+        return [{"entailment": table.get(h, 0.0)} for _, h in pairs]
+
+    return scorer
+
+
+def _judge_one(scorer: Any, text: str = _COMPOUND, citations: list[int] | None = None,
+               chunks: list[RetrievedChunk] | None = None) -> Claim:
+    judge = NLIJudge("m", scorer=scorer)
+    return judge.label([Claim(text=text, citations=citations or [1])],
+                       chunks or [_chunk(1, "p")])[0]
+
+
+def test_nli_judge_unsupported_whole_with_one_supported_part_is_partial() -> None:
+    out = _judge_one(_by_hypothesis({_PART_A: 0.9}))
+    assert out.label == "partially_supported"
+    assert out.rationale == "entailment probability 0.00; 1 of 2 parts supported"
+
+
+def test_nli_judge_no_part_supported_stays_unsupported() -> None:
+    out = _judge_one(_by_hypothesis({}))
+    assert out.label == "unsupported"
+    assert out.rationale == "entailment probability 0.00; 0 of 2 parts supported"
+
+
+def test_nli_judge_supported_whole_is_never_split() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    out = _judge_one(_by_hypothesis({_COMPOUND: 0.9}, calls))
+    assert out.label == "supported"
+    assert out.rationale == "entailment probability 0.90"
+    assert calls == [[("p", _COMPOUND)]]
+
+
+def test_nli_judge_partial_whole_without_supported_part_stays_partial() -> None:
+    out = _judge_one(_by_hypothesis({_COMPOUND: 0.3}))
+    assert out.label == "partially_supported"
+    assert out.rationale == "entailment probability 0.30; 0 of 2 parts supported"
+
+
+def test_nli_judge_partial_whole_with_supported_part_is_partial_with_parts_rationale() -> None:
+    out = _judge_one(_by_hypothesis({_COMPOUND: 0.3, _PART_B: 0.9}))
+    assert out.label == "partially_supported"
+    assert out.rationale == "entailment probability 0.30; 1 of 2 parts supported"
+
+
+def test_nli_judge_unsplittable_claim_scored_once_without_parts_rationale() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    out = _judge_one(_by_hypothesis({}, calls), text="BLEU and ROUGE improve")
+    assert out.label == "unsupported"
+    assert out.rationale == "entailment probability 0.00"
+    assert "parts" not in (out.rationale or "")
+    assert len(calls) == 1
+
+
+def test_nli_judge_parts_scored_against_all_premises_including_joined() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    chunks = [_chunk(1, "a"), _chunk(2, "b")]
+    out = _judge_one(_by_hypothesis({}, calls), citations=[1, 2], chunks=chunks)
+    assert out.rationale == "entailment probability 0.00; 0 of 2 parts supported"
+    assert calls == [
+        [("a", _COMPOUND), ("b", _COMPOUND), ("a\n\nb", _COMPOUND)],
+        [("a", _PART_A), ("b", _PART_A), ("a\n\nb", _PART_A)],
+        [("a", _PART_B), ("b", _PART_B), ("a\n\nb", _PART_B)],
+    ]
