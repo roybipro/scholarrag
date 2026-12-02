@@ -95,7 +95,9 @@ Papers added as `no_text_layer` before OCR was on are not fixed by re-ingesting 
 skipped as a duplicate) or by `index --rechunk`. Use `scholarrag ocr` instead: it OCRs and
 indexes them, keeps their document IDs, and replaces the title only if it was the file-name
 fallback. It needs `ocr.enabled: true`, the `ocr` extra and Tesseract, and exits with a message
-otherwise. Limits: `ocr.max_pages` (default `200` per document; later pages stay without text)
+otherwise. A paper that is only partly scanned counts as indexed (its text pages are searchable),
+so `scholarrag ocr` skips it; run `scholarrag index --rechunk` with OCR on to add its scanned
+pages. Limits: `ocr.max_pages` (default `200` per document; later pages stay without text)
 and `ocr.timeout_s` (default `60` s per page). Rendered pages are capped at 8000 px per side.
 
 OCR provenance: every chunk records whether its text came from OCR (`ocr: true`) or from the PDF
