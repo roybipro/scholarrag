@@ -239,7 +239,8 @@ class ScholarRAG:
                     report.missing.append(doc.path)
                     continue
                 extracted = extract_document(path, self.ocr)  # raises if OCR is unavailable
-                chunks = (chunk_document(doc.id, extracted.pages, self.settings.chunking)
+                chunks = (chunk_document(doc.id, extracted.pages, self.settings.chunking,
+                                         extracted.ocr_pages)
                           if extracted.has_text else [])
                 if not chunks:
                     report.still_empty.append(doc.id)
@@ -273,8 +274,9 @@ class ScholarRAG:
                     log.warning("rechunk_missing_file", extra={"doc_id": doc.id,
                                                                "path": doc.path})
                     continue
-                pages = ingestor.extract(path).pages
-                chunks = chunk_document(doc.id, pages, self.settings.chunking)
+                extracted = ingestor.extract(path)
+                chunks = chunk_document(doc.id, extracted.pages, self.settings.chunking,
+                                        extracted.ocr_pages)
                 if not chunks:
                     # E.g. an OCR'd scan with OCR now off: keep its old chunks, don't wipe them.
                     report.missing.append(doc.path)

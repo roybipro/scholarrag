@@ -38,6 +38,7 @@ export interface RetrievedChunk {
   score: number;
   rank: number;
   dense_score: number | null;
+  ocr?: boolean;
 }
 
 export interface Citation {
@@ -47,6 +48,7 @@ export interface Citation {
   page: number;
   chunk_id: string;
   quote: string;
+  ocr?: boolean;
 }
 
 export interface Claim {

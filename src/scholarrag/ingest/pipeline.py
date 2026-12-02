@@ -203,7 +203,7 @@ class Ingestor:
         doc_id = doc_id_for(file_hash)
         has_text = extracted.has_text
         chunks = (
-            chunk_document(doc_id, extracted.pages, self.chunking)
+            chunk_document(doc_id, extracted.pages, self.chunking, extracted.ocr_pages)
             if has_text
             else []
         )

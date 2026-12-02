@@ -98,6 +98,15 @@ fallback. It needs `ocr.enabled: true`, the `ocr` extra and Tesseract, and exits
 otherwise. Limits: `ocr.max_pages` (default `200` per document; later pages stay without text)
 and `ocr.timeout_s` (default `60` s per page). Rendered pages are capped at 8000 px per side.
 
+OCR provenance: every chunk records whether its text came from OCR (`ocr: true`) or from the PDF
+text layer. The flag is per page, so a paper with some scanned pages flags only the chunks from
+those pages. `ocr` appears on retrieved passages and on each citation in `POST /query` responses,
+and the CLI prints `[OCR]` after the page number in the Sources list. A flagged quote may contain
+recognition errors, so check it against the page. Existing libraries upgrade automatically (the
+column is added with default `false`). Papers OCR'd before this change are not flagged until you
+run `scholarrag index --rechunk` with `ocr.enabled: true`, or `scholarrag ocr` for papers still
+marked `no_text_layer`.
+
 ### Comparing papers (`POST /compare`)
 
 Asks the same question about one dimension of each paper, one paper at a time. Retrieval is

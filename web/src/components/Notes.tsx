@@ -15,6 +15,18 @@ function where(c: { page: number; section: string | null }) {
   return c.section ? `p. ${c.page}, ${c.section}` : `p. ${c.page}`;
 }
 
+function OcrBadge({ ocr }: { ocr?: boolean }) {
+  if (!ocr) return null;
+  return (
+    <>
+      {" "}
+      <span className="ocr-badge" title="Text from OCR of a scanned page; check the quote against the page">
+        OCR
+      </span>
+    </>
+  );
+}
+
 function Note({
   n,
   chunk,
@@ -57,7 +69,7 @@ function Note({
         </button>
         <div>
           <h3>{chunk.title}</h3>
-          <p className="where">{where(chunk)}</p>
+          <p className="where">{where(chunk)}<OcrBadge ocr={chunk.ocr} /></p>
         </div>
       </header>
       {open && ctx?.before.map((b) => (
@@ -99,7 +111,7 @@ export function Notes({ turn, activeN, onSelect }: Props) {
         <ul className="reading">
           {turn.chunks.map((c) => (
             <li key={c.chunk_id}>
-              {c.title}, {where(c)}
+              {c.title}, {where(c)}<OcrBadge ocr={c.ocr} />
             </li>
           ))}
         </ul>
@@ -128,7 +140,7 @@ export function Notes({ turn, activeN, onSelect }: Props) {
           <ul className="reading">
             {rest.map((c) => (
               <li key={c.chunk_id}>
-                {c.title}, {where(c)}
+                {c.title}, {where(c)}<OcrBadge ocr={c.ocr} />
               </li>
             ))}
           </ul>
