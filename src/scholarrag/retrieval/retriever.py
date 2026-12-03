@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+import numpy as np
+
 from scholarrag.config import RerankConfig, RetrievalConfig
 from scholarrag.ingest.sections import section_matches
 from scholarrag.logs import StageTimer
@@ -43,8 +45,9 @@ class BM25Store:
     def search(self, query: str, k: int) -> list[str]:
         if self._bm25 is None:
             return []
-        scores = self._bm25.get_scores(tokenize(query))
-        order = sorted(range(len(scores)), key=lambda i: (-scores[i], i))[:k]
+        scores = np.asarray(self._bm25.get_scores(tokenize(query)))
+        # Descending score, ties broken by insertion order (stable and deterministic).
+        order = np.lexsort((np.arange(len(scores)), -scores))[:k]
         return [self.chunk_ids[i] for i in order if scores[i] > 0]
 
 
@@ -122,7 +125,9 @@ class Retriever:
             if self.cfg.mode == "hybrid":
                 if self._bm25 is None:
                     self._bm25 = BM25Store(self.registry.all_chunks())
-                sparse = self._bm25.search(question, len(self._bm25.chunk_ids))
+                # Like the dense side: only the top candidates unless filters may drop some.
+                k_sparse = n_cand if filters.is_empty() else len(self._bm25.chunk_ids)
+                sparse = self._bm25.search(question, k_sparse)
                 extra = self.registry.get_chunks([c for c in sparse if c not in meta])
                 meta.update(extra)
                 if not filters.is_empty():
