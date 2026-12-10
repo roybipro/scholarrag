@@ -378,6 +378,21 @@ def test_cli_rejudge_nli_model_option_overrides_config(
                for i in load_items(path))
 
 
+def test_cli_rejudge_nli_rejects_provider(
+        monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cli_cfg: Path) -> None:
+    seen: list[str] = []
+    _patch_scorer(monkeypatch, seen)
+    path = tmp_path / "labels.jsonl"
+    _write_items(path)
+    before = path.read_text()
+    r = CliRunner().invoke(cli_app, ["--config", str(cli_cfg), "claims", "rejudge",
+                                     str(path), "--nli", "--provider", "anthropic"])
+    assert r.exit_code == 1
+    assert "--provider" in r.output
+    assert seen == []
+    assert path.read_text() == before
+
+
 def _capture_judge_config(monkeypatch: pytest.MonkeyPatch) -> list[LLMConfig]:
     seen: list[LLMConfig] = []
 

@@ -659,6 +659,9 @@ def claims_rejudge(
     if not file.exists():
         _fail(f"{file} not found")
         return
+    if nli and provider:
+        _fail("--provider picks an LLM judge and can't be combined with --nli")
+        return
     settings = load_settings(ctx.obj.get("config"))
     update = {k: v for k, v in {"provider": provider, "model": model}.items() if v}
     try:

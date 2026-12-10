@@ -559,3 +559,23 @@ def test_parse_bibtex_malformed_entry_keeps_neighbours() -> None:
             "@article{bad, title={never closed\n"
             "@article{b, title={Second {nested} good}, year=2020}\n")
     assert [e.key for e in parse_bibtex(text)] == ["a", "b"]
+
+
+_NEXT = "\n@article{b, title={Second Paper}, year={2021}}\n"
+
+
+def test_parse_bibtex_line_starting_with_at_handle_keeps_entry() -> None:
+    text = "@article{a,\n  note={Contact\n@alice for data},\n  title={First Paper}}" + _NEXT
+    entries = parse_bibtex(text)
+    assert [(e.key, e.title) for e in entries] == [("a", "First Paper"), ("b", "Second Paper")]
+    assert "@alice for data" in entries[0].fields["note"]
+
+
+def test_parse_bibtex_entry_quoted_inside_value_is_not_an_entry() -> None:
+    text = "@article{a, note={cf. @misc{x, title={Quoted}} here}, title={First Paper}}" + _NEXT
+    assert [e.key for e in parse_bibtex(text)] == ["a", "b"]
+
+
+def test_parse_bibtex_unclosed_entry_still_stops_at_next_entry() -> None:
+    text = "@article{a, title={Broken, year={2020}" + _NEXT
+    assert [e.key for e in parse_bibtex(text)] == ["b"]
