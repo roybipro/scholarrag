@@ -197,7 +197,9 @@ def parse_bibtex(text: str) -> list[BibEntry]:
     entries: list[BibEntry] = []
     # A value never runs past the next line that starts an entry, and text a failed scan
     # already covered is not rescanned: malformed input stays linear-time, not quadratic.
-    line_starts = [m.start() for m in re.finditer(r"(?m)^[ \t]*@", text)]
+    # Only `@word{` or `@word(` starts an entry; a line such as "@alice for data" does not.
+    line_starts = [m.start() for m in
+                   re.finditer(r"(?m)^[ \t]*@[ \t]*[A-Za-z]+[ \t]*[{(]", text)]
     resume = 0
     closers: dict[str, dict[int, int]] = {}  # built lazily, once per delimiter kind
     for m in re.finditer(r"@\s*([A-Za-z]+)\s*([{(])", text):
@@ -238,6 +240,7 @@ def parse_bibtex(text: str) -> list[BibEntry]:
         except ValueError:
             resume = sc.i
             continue
+        resume = sc.i  # an `@misc{...}` quoted inside a value is text, not another entry
         entries.append(_to_entry(key_m.group(1), entry_type, fields))
     return entries
 
