@@ -78,6 +78,19 @@ export interface PaperSummary {
   response: QueryResponse;
 }
 
+export interface CompareRequest {
+  doc_ids: string[];
+  dimension: string;
+  top_k?: number;
+  check?: boolean;
+}
+
+export interface CompareResponse {
+  dimension: string;
+  question: string;
+  papers: { doc_id: string; title: string; response: QueryResponse }[];
+}
+
 export interface ChunkContext {
   chunk: Chunk;
   document: DocumentInfo;
@@ -171,6 +184,7 @@ export const api = {
   },
   summarize: (docId: string) =>
     request<{ papers: PaperSummary[] }>("/summarize", { method: "POST", ...json({ doc_ids: [docId] }) }),
+  compare: (req: CompareRequest) => request<CompareResponse>("/compare", { method: "POST", ...json(req) }),
   rebuildIndex: () => request<{ chunks: number }>("/index/rebuild", { method: "POST" }),
   chunk: (id: string, context = 1) =>
     request<ChunkContext>(`/chunks/${encodeURIComponent(id)}?context=${context}`),

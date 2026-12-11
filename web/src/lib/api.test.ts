@@ -55,6 +55,13 @@ describe("CSRF header", () => {
     expect(JSON.parse(String(initOf(fn).body))).toEqual({ doc_ids: ["d1"] });
   });
 
+  it("is sent on POST compare with the request as the body", async () => {
+    const fn = stubFetch(jsonResponse);
+    await api.compare({ doc_ids: ["a", "b"], dimension: "dataset", check: false });
+    expect(headersOf(fn).get(CSRF_HEADER)).toBe("web");
+    expect(JSON.parse(String(initOf(fn).body))).toEqual({ doc_ids: ["a", "b"], dimension: "dataset", check: false });
+  });
+
   it("is not sent on GET", async () => {
     const fn = stubFetch(() => new Response("[]", { status: 200 }));
     await api.documents();
