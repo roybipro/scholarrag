@@ -37,6 +37,7 @@ export function Nav() {
       </Link>
       <nav aria-label="Main">
         {link("/", "Ask")}
+        {link("/compare", "Compare")}
         {link("/library", "Library")}
       </nav>
       <p className="status" data-online={online ?? undefined} role="status">

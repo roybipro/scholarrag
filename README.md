@@ -16,7 +16,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M3 Evaluation harness | FR-28..31 | done |
 | M4 Faithfulness | FR-24..27 | LLM judge, NLI checker (FR-27) and validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
-| M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library, paper summaries (US-7) |
+| M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library, paper comparison (US-6), paper summaries (US-7) |
 | M7 Research write-up | ablation study, error analysis | tooling done: `ablate`, `errors`, `report`; **your runs and interpretation still to do** |
 
 ## Setup
@@ -119,7 +119,7 @@ Every `POST`, `PATCH` and `DELETE` request must send the header `x-scholarrag-cl
 
 Asks the same question about one dimension of each paper, one paper at a time. Retrieval is
 limited to that paper, so every answer cites only its own paper. The response has the same
-`QueryResponse` body as `POST /query` for each paper. The API must be running (`scholarrag serve`).
+`QueryResponse` body as `POST /query` for each paper. The API must be running (`scholarrag serve`). The web UI's Compare page uses this endpoint.
 This is separate from the `scholarrag compare` CLI command, which compares evaluation runs.
 
 ```bash
@@ -229,6 +229,9 @@ cd web && npm install && npm run dev  # terminal 2: the UI on http://localhost:3
   finishes, unsupported claims get a red wavy underline and partly supported ones a
   dotted underline (FR-26), with the judge's reason one click away. "Search in" restricts
   retrieval to one section type.
+- **Compare:** pick 2 to 10 searchable papers and a topic (e.g. `dataset`). Each paper gets
+  its own cited answer, with its sources. **Copy as table** copies a Markdown table with one
+  row per paper; claims that failed the check keep a note such as "(not supported by source)".
 - **Library:** upload papers (PDF, Markdown, LaTeX, text), edit titles, years and tags, delete papers, rebuild the index. **Summarize** on a searchable paper opens a cited summary under its row, with its sources.
 - Set `NEXT_PUBLIC_API_URL` (see `web/.env.example`) if the API is not on
   `127.0.0.1:8000`. The API only accepts browser requests from `api.cors_origins`.
@@ -440,7 +443,7 @@ src/scholarrag/
   api/app.py              FastAPI (incl. SSE streaming)
   cli.py                  Typer CLI
   service.py              wires components together for CLI + API
-web/                      Next.js + TypeScript UI (chat, source viewer, library)
+web/                      Next.js + TypeScript UI (chat, source viewer, library, compare, summaries)
 ```
 
 ## Development
