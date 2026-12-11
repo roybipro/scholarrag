@@ -356,6 +356,25 @@ SCHOLARRAG_FAITHFULNESS__CHECKER=nli scholarrag ask "..."   # or set checker: nl
   concatenation scored. The best entailment probability decides the label: at least
   `nli_supported` (0.5) is `supported`, at least `nli_partial` (0.2) is `partially_supported`,
   otherwise `unsupported`.
+- The model misses claims stated word for word once other sentences surround them, so every
+  passage is also scored in windows of 1 to 3 consecutive sentences. A window can lose the
+  context that makes a claim false ("It is often believed that X. We found otherwise."), so a
+  passage's windows count only if their best entailment probability is higher than the best
+  contradiction probability among them.
+- This trades some strictness for far fewer missed claims. On 157 synthetic claims
+  written for this check, over 14 passages of about 600 to 900 characters (default model and
+  thresholds; not the thesis hand labels):
+
+  | | Whole passages only | With sentence windows |
+  |---|---|---|
+  | True claims labelled `supported` | 10 / 78 | 63 / 78 |
+  | False claims labelled `supported` | 0 / 79 | 7 / 79 |
+  | Time per claim, one cited passage (laptop) | ~0.06 s | ~0.3 s |
+
+  The false accepts are mostly statements the passage reports only to reject ("The vendor states
+  that ..."), or a number credited to the wrong system. The set was written to include such
+  traps, so treat these as a comparison, not as error rates on real answers. Labels made with
+  whole passages only are not comparable: run `claims rejudge --nli` again.
 - NLI scores sit close to 0 or 1, so one false half used to sink a whole compound claim. A claim
   that is not supported as a whole is now split at semicolons and at `and`, `but`, `while`,
   `whereas` and `although`, each part is scored, and the claim is `partially_supported` if any

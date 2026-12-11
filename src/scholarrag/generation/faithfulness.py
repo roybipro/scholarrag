@@ -152,6 +152,40 @@ def split_claim(text: str) -> list[str]:
     return parts
 
 
+# A sentence end: . ! or ? (and closing quotes/brackets), then a space and a new sentence.
+_SENTENCE_END = re.compile(r"[.!?][\"')\]\u201d\u2019]*\s+(?=[\"'(\[\u201c\u2018]*[A-Z0-9])")
+# ... unless the full stop belongs to an abbreviation or an initial ("Smith et al. 2020").
+_ABBREVIATION = re.compile(
+    r"(?:\b(?:al|e\.g|i\.e|cf|vs|etc|approx|resp|figs?|eqs?|secs?|refs?|tabs?|nos?|vol|pp|dr|prof)"
+    r"|\b[A-Z])\.$", re.IGNORECASE)
+MAX_WINDOW_SENTENCES = 3
+
+
+def split_sentences(text: str) -> list[str]:
+    """Sentences of `text`, with line breaks and repeated spaces collapsed."""
+    text = " ".join(text.split())
+    sentences: list[str] = []
+    start = 0
+    for m in _SENTENCE_END.finditer(text):
+        if _ABBREVIATION.search(text, start, m.start() + 1):
+            continue
+        sentences.append(text[start:m.end()].strip())
+        start = m.end()
+    if text[start:]:
+        sentences.append(text[start:])
+    return sentences
+
+
+def sentence_windows(text: str, max_sentences: int = MAX_WINDOW_SENTENCES) -> list[str]:
+    """Every run of 1 to `max_sentences` consecutive sentences shorter than the whole text."""
+    sentences = split_sentences(text)
+    return [
+        " ".join(sentences[i:i + size])
+        for size in range(1, min(max_sentences, len(sentences) - 1) + 1)
+        for i in range(len(sentences) - size + 1)
+    ]
+
+
 class NLIJudge:
     """Label claims by the entailment probability of the claim given its cited passages.
 
@@ -159,6 +193,12 @@ class NLIJudge:
     concatenation too (a claim can need two passages together) as long as it fits the
     model's input (`MAX_JOINED_PREMISE_CHARS`); the best entailment probability decides:
     >= `supported` is supported, >= `partial` partially_supported, otherwise unsupported.
+
+    The model misses a claim stated word for word once other sentences surround it, so each
+    passage is also scored in short windows (`sentence_windows`). A window can drop the
+    context that makes a claim false ("It is often believed that X. We found otherwise."),
+    so a passage's windows count only when their best entailment probability is higher than
+    the best contradiction probability among them.
 
     NLI scores are close to 0 or 1, so one false half sinks a whole compound claim. When a
     claim is not supported as a whole, its parts (`split_claim`) are scored too, and if any
@@ -183,10 +223,11 @@ class NLIJudge:
                 out.append(claim.model_copy(update={"label": "no_citation"}))
                 continue
             premises = [c.text for c in cited]
+            windows = [sentence_windows(text) for text in premises]
             joined = "\n\n".join(premises)
             if len(premises) > 1 and len(joined) <= MAX_JOINED_PREMISE_CHARS:
                 premises.append(joined)
-            entail = self._best(premises, claim.text)
+            entail = self._best(premises, windows, claim.text)
             label: ClaimLabel = (
                 "supported" if entail >= self.supported
                 else "partially_supported" if entail >= self.partial
@@ -195,16 +236,34 @@ class NLIJudge:
             rationale = f"entailment probability {entail:.2f}"
             parts = split_claim(claim.text) if label != "supported" else []
             if len(parts) > 1:
-                ok = sum(self._best(premises, part) >= self.supported for part in parts)
+                ok = sum(self._best(premises, windows, part) >= self.supported
+                         for part in parts)
                 rationale += f"; {ok} of {len(parts)} parts supported"
                 if ok:
                     label = "partially_supported"
             out.append(claim.model_copy(update={"label": label, "rationale": rationale}))
         return out
 
-    def _best(self, premises: Sequence[str], hypothesis: str) -> float:
+    def _best(self, premises: Sequence[str], windows: Sequence[Sequence[str]],
+              hypothesis: str) -> float:
+        """Best entailment probability over whole premises and each passage's windows."""
         probs = self.scorer([(p, hypothesis) for p in premises])
-        return max(row.get("entailment", 0.0) for row in probs)
+        best = max(row.get("entailment", 0.0) for row in probs)
+        pairs = [(w, hypothesis) for group in windows for w in group]
+        if best >= self.supported or not pairs:
+            return best
+        # A separate call: in one batch, windows would be padded to the length of the whole
+        # passages, which makes scoring several times slower.
+        probs = self.scorer(pairs)
+        start = 0
+        for group in windows:
+            rows = probs[start:start + len(group)]
+            start += len(group)
+            entail = max((row.get("entailment", 0.0) for row in rows), default=0.0)
+            contradict = max((row.get("contradiction", 0.0) for row in rows), default=0.0)
+            if entail > contradict:
+                best = max(best, entail)
+        return best
 
 
 def faithfulness_score(claims: Sequence[Claim]) -> float | None:
