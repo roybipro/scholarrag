@@ -557,3 +557,98 @@ def test_nli_judge_parts_scored_against_all_premises_including_joined() -> None:
         [("a", _PART_A), ("b", _PART_A), ("a\n\nb", _PART_A)],
         [("a", _PART_B), ("b", _PART_B), ("a\n\nb", _PART_B)],
     ]
+
+
+# sentence windows -----------------------------------------------------------------------
+@pytest.mark.parametrize(("text", "expected"), [
+    ("One. Two! Three?", ["One.", "Two!", "Three?"]),
+    ("It rose from 0.72 to\n0.84. We stop", ["It rose from 0.72 to 0.84.", "We stop"]),
+    ("Smith et al. 2020 won. See Fig. 3 for it.", ["Smith et al. 2020 won.", "See Fig. 3 for it."]),
+    ("J. Smith won (p < 0.05). \"Yes.\" Done.", ["J. Smith won (p < 0.05).", '"Yes."', "Done."]),
+    ("no sentence end", ["no sentence end"]),
+    ("  ", []),
+])
+def test_split_sentences(text: str, expected: list[str]) -> None:
+    assert faith.split_sentences(text) == expected
+
+
+def test_sentence_windows_are_shorter_than_the_text() -> None:
+    assert faith.sentence_windows("One.") == []
+    assert faith.sentence_windows("") == []
+    assert faith.sentence_windows("One. Two.") == ["One.", "Two."]
+    assert faith.sentence_windows("One. Two. Three. Four.") == [
+        "One.", "Two.", "Three.", "Four.",
+        "One. Two.", "Two. Three.", "Three. Four.",
+        "One. Two. Three.", "Two. Three. Four.",
+    ]
+
+
+def _by_premise(table: dict[str, tuple[float, float]],
+                calls: list[list[tuple[str, str]]] | None = None) -> Any:
+    """Scores premises by exact text as (entailment, contradiction); others are neutral."""
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        if calls is not None:
+            calls.append(list(pairs))
+        rows = [table.get(p, (0.0, 0.0)) for p, _ in pairs]
+        return [{"entailment": e, "contradiction": c} for e, c in rows]
+
+    return scorer
+
+
+def test_nli_judge_finds_claim_inside_longer_passage() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    text = "Setup. Recall rose to 0.84. Latency."
+    out = _judge_one(_by_premise({"Recall rose to 0.84.": (0.99, 0.0)}, calls),
+                     text="claim", chunks=[_chunk(1, text)])
+    assert out.label == "supported"
+    assert out.rationale == "entailment probability 0.99"
+    # Windows go in their own batch, so they are not padded to the length of the passage.
+    assert calls == [[(text, "claim")], [(w, "claim") for w in faith.sentence_windows(text)]]
+
+
+def test_nli_judge_skips_windows_when_whole_passage_supports_claim() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    out = _judge_one(_const(0.9, calls), text="claim", chunks=[_chunk(1, "One. Two.")])
+    assert out.label == "supported"
+    assert calls == [[("One. Two.", "claim")]]
+
+
+@pytest.mark.parametrize(("contradiction", "expected"), [
+    (0.95, "unsupported"), (0.9, "unsupported"), (0.5, "supported")])
+def test_nli_judge_window_needs_more_entailment_than_contradiction(
+        contradiction: float, expected: str) -> None:
+    scorer = _by_premise({"Many believe it.": (0.9, 0.0), "We refute it.": (0.0, contradiction)})
+    out = _judge_one(scorer, text="X", chunks=[_chunk(1, "Many believe it. We refute it.")])
+    assert out.label == expected
+
+
+def test_nli_judge_contradicting_window_does_not_undo_whole_passage_support() -> None:
+    scorer = _by_premise({"A. B one. C.": (0.8, 0.0), "C.": (0.0, 1.0)})
+    out = _judge_one(scorer, text="x", chunks=[_chunk(1, "A. B one. C.")])
+    assert out.label == "supported"
+
+
+def test_nli_judge_contradiction_only_affects_its_own_passage() -> None:
+    scorer = _by_premise({"First yes.": (0.9, 0.0), "Second no.": (0.0, 1.0)})
+    chunks = [_chunk(1, "First yes. First other."), _chunk(2, "Second no. Second other.")]
+    assert _judge_one(scorer, text="x", citations=[1, 2], chunks=chunks).label == "supported"
+    assert _judge_one(scorer, text="x", citations=[2], chunks=chunks).label == "unsupported"
+
+
+def test_nli_judge_windows_never_cross_passages() -> None:
+    calls: list[list[tuple[str, str]]] = []
+    chunks = [_chunk(1, "One. Two."), _chunk(2, "Three. Four.")]
+    _judge_one(_by_premise({}, calls), text="x", citations=[1, 2], chunks=chunks)
+    assert [[p for p, _ in call] for call in calls] == [
+        ["One. Two.", "Three. Four.", "One. Two.\n\nThree. Four."],
+        ["One.", "Two.", "Three.", "Four."]]
+
+
+def test_nli_judge_claim_parts_use_windows_too() -> None:
+    def scorer(pairs: Pairs) -> list[dict[str, float]]:
+        return [{"entailment": 0.9 if (p, h) == ("It reaches 28.4 BLEU.", _PART_A) else 0.0}
+                for p, h in pairs]
+
+    out = _judge_one(scorer, chunks=[_chunk(1, "Setup. It reaches 28.4 BLEU. Cost.")])
+    assert out.label == "partially_supported"
+    assert out.rationale == "entailment probability 0.00; 1 of 2 parts supported"
