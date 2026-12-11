@@ -48,6 +48,13 @@ describe("CSRF header", () => {
     expect(headersOf(fn).get(CSRF_HEADER)).toBe("web");
   });
 
+  it("is sent on POST summarize, which asks for one paper", async () => {
+    const fn = stubFetch(jsonResponse);
+    await api.summarize("d1");
+    expect(headersOf(fn).get(CSRF_HEADER)).toBe("web");
+    expect(JSON.parse(String(initOf(fn).body))).toEqual({ doc_ids: ["d1"] });
+  });
+
   it("is not sent on GET", async () => {
     const fn = stubFetch(() => new Response("[]", { status: 200 }));
     await api.documents();

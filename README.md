@@ -16,7 +16,7 @@ Full requirements: [`docs/PRD.md`](docs/PRD.md).
 | M3 Evaluation harness | FR-28..31 | done |
 | M4 Faithfulness | FR-24..27 | LLM judge, NLI checker (FR-27) and validation tooling done; **your 100 hand labels still to do** |
 | M5 Quality upgrades | FR-4, 9 sections, FR-14 hybrid, FR-15 rerank, FR-16 filters, FR-23 threshold | done: section-aware chunking, `sweep` / `compare` / `calibrate`; **your gold-set comparison still to do** |
-| M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library |
+| M6 API + UI | FR-34, FR-22, FR-35 | done: streaming API, web chat with source viewer, paper library, paper summaries (US-7) |
 | M7 Research write-up | ablation study, error analysis | tooling done: `ablate`, `errors`, `report`; **your runs and interpretation still to do** |
 
 ## Setup
@@ -55,6 +55,8 @@ scholarrag ask "Does hybrid retrieval improve recall over dense retrieval?"
 scholarrag ask "..." --mode hybrid --tag rag -k 8 --json
 scholarrag ask "..." --no-check                  # skip the faithfulness pass (faster)
 scholarrag ask "..." --section method -s results # only search those sections
+scholarrag summarize d_3f2a9c1b7e44              # one cited summary per paper
+scholarrag summarize --tag thesis -n 6           # every indexed paper tagged thesis, 6 passages each
 
 scholarrag serve                                 # REST API at http://127.0.0.1:8000/docs
 ```
@@ -172,6 +174,48 @@ Errors:
 | 503 | The LLM call failed |
 | 409 | The stored index was built with a different embedding model; run `scholarrag index` |
 
+### Summarizing papers (`POST /summarize`)
+
+Writes one summary per paper, with the same citation format as an answer: each sentence ends
+with `[n]` markers that point to passages of that paper, and the faithfulness check runs on it
+when enabled. Each paper is summarized on its own, so citations never point to another paper.
+The API must be running (`scholarrag serve`). `scholarrag summarize` does the same from the CLI.
+
+Passages are not picked by similarity search, since a summary request matches no passage in
+particular. Up to `passages` passages (default 10) are spread over the paper: its first and
+last passages, then one per section in turn, so a long method section cannot crowd out the
+results. Within a section they are evenly spaced. References, acknowledgments and appendices
+are left out unless the paper has nothing else.
+
+A summary reads a sample of the paper, not all of it. `passages_read` is the number of passages
+the summary was based on, and `passages_total` is the number of passages the paper has.
+
+```bash
+curl -s -X POST http://127.0.0.1:8000/summarize \
+  -H "Content-Type: application/json" \
+  -H 'x-scholarrag-client: cli' \
+  -d '{
+        "doc_ids": ["d_3f2a9c1b7e44", "d_8b1e0a6c2f97"],
+        "passages": 10,
+        "check": true
+      }'
+```
+
+- `doc_ids`: 1 to 10 IDs (duplicates are dropped; IDs are listed by `scholarrag docs`).
+- `passages` (optional, 1 to 50): passages read per paper. Omit it to use 10.
+- `check` (optional): run the faithfulness check. Omit it to use `faithfulness.enabled`.
+
+The response is a `papers` list. Each item has `doc_id`, `title`, `passages_read`,
+`passages_total` and a `response` with the same `QueryResponse` body as `POST /query`.
+
+Errors:
+
+| Status | Cause |
+|---|---|
+| 422 | A field is out of range, `doc_ids` is empty or has more than 10 IDs, or a paper has no searchable text (a scan; see OCR) |
+| 404 | A `doc_id` is not in the library (`no document <id>`) |
+| 503 | The LLM call failed |
+
 ### Web UI (M6)
 
 ```bash
@@ -185,7 +229,7 @@ cd web && npm install && npm run dev  # terminal 2: the UI on http://localhost:3
   finishes, unsupported claims get a red wavy underline and partly supported ones a
   dotted underline (FR-26), with the judge's reason one click away. "Search in" restricts
   retrieval to one section type.
-- **Library:** upload papers (PDF, Markdown, LaTeX, text), edit titles, years and tags, delete papers, rebuild the index.
+- **Library:** upload papers (PDF, Markdown, LaTeX, text), edit titles, years and tags, delete papers, rebuild the index. **Summarize** on a searchable paper opens a cited summary under its row, with its sources.
 - Set `NEXT_PUBLIC_API_URL` (see `web/.env.example`) if the API is not on
   `127.0.0.1:8000`. The API only accepts browser requests from `api.cors_origins`.
 

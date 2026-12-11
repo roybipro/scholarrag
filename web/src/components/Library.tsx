@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type DocumentInfo } from "@/lib/api";
 import { bibUploadMessage, doiUrl, formatAuthors, formatVenue, indexedMessage } from "@/lib/docs";
+import { Summary, type SummaryState } from "./Summary";
 
 const STATUS_TEXT: Record<DocumentInfo["status"], string> = {
   indexed: "Searchable",
@@ -22,6 +23,22 @@ function Row({ doc, onChanged, onDeleted }: { doc: DocumentInfo; onChanged: (d: 
   const [year, setYear] = useState(doc.year?.toString() ?? "");
   const [tags, setTags] = useState(doc.tags.join(", "));
   const [error, setError] = useState<string | null>(null);
+  const [summary, setSummary] = useState<SummaryState | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+
+  async function toggleSummary() {
+    if (summaryOpen) return setSummaryOpen(false);
+    setSummaryOpen(true);
+    if (summary && summary.status !== "error") return; // already made, or still running
+    setSummary({ status: "loading" });
+    try {
+      const [paper] = (await api.summarize(doc.id)).papers;
+      if (!paper) throw new Error("The API returned no summary.");
+      setSummary({ status: "done", summary: paper });
+    } catch (err) {
+      setSummary({ status: "error", error: (err as Error).message });
+    }
+  }
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -83,34 +100,55 @@ function Row({ doc, onChanged, onDeleted }: { doc: DocumentInfo; onChanged: (d: 
     );
   }
 
+  const summaryId = `summary-${doc.id}`;
   return (
-    <tr>
-      <td>
-        <a href={api.pdfUrl(doc.id)} target="_blank" rel="noreferrer" className="doc-title">
-          {doc.title}
-        </a>
-        {(authors || venue || doi) && (
-          <span className="doc-byline">
-            {authors && <span>{authors}</span>}
-            {venue && <span>{venue}</span>}
-            {doi && (
-              <a href={doi} target="_blank" rel="noreferrer">DOI: {doc.doi}</a>
-            )}
-          </span>
-        )}
-        {doc.bibtex_key && <span className="doc-bibkey">BibTeX: {doc.bibtex_key}</span>}
-        <span className="doc-id">{doc.id}</span>
-        {error && <p className="field-error" role="alert">{error}</p>}
-      </td>
-      <td className="num">{doc.year ?? ""}</td>
-      <td>{doc.tags.length ? doc.tags.join(", ") : <span className="muted">None</span>}</td>
-      <td className="num">{doc.num_pages}</td>
-      <td data-status={doc.status}>{STATUS_TEXT[doc.status]}</td>
-      <td className="actions">
-        <button type="button" className="secondary" onClick={() => setEditing(true)}>Edit</button>
-        <button type="button" className="danger" onClick={remove}>Delete</button>
-      </td>
-    </tr>
+    <>
+      <tr data-open={summaryOpen || undefined}>
+        <td>
+          <a href={api.pdfUrl(doc.id)} target="_blank" rel="noreferrer" className="doc-title">
+            {doc.title}
+          </a>
+          {(authors || venue || doi) && (
+            <span className="doc-byline">
+              {authors && <span>{authors}</span>}
+              {venue && <span>{venue}</span>}
+              {doi && (
+                <a href={doi} target="_blank" rel="noreferrer">DOI: {doc.doi}</a>
+              )}
+            </span>
+          )}
+          {doc.bibtex_key && <span className="doc-bibkey">BibTeX: {doc.bibtex_key}</span>}
+          <span className="doc-id">{doc.id}</span>
+          {error && <p className="field-error" role="alert">{error}</p>}
+        </td>
+        <td className="num">{doc.year ?? ""}</td>
+        <td>{doc.tags.length ? doc.tags.join(", ") : <span className="muted">None</span>}</td>
+        <td className="num">{doc.num_pages}</td>
+        <td data-status={doc.status}>{STATUS_TEXT[doc.status]}</td>
+        <td className="actions">
+          {doc.status === "indexed" && (
+            <button
+              type="button"
+              className="secondary"
+              aria-expanded={summaryOpen}
+              aria-controls={summaryOpen ? summaryId : undefined}
+              onClick={toggleSummary}
+            >
+              {summaryOpen ? "Hide summary" : "Summarize"}
+            </button>
+          )}
+          <button type="button" className="secondary" onClick={() => setEditing(true)}>Edit</button>
+          <button type="button" className="danger" onClick={remove}>Delete</button>
+        </td>
+      </tr>
+      {summaryOpen && summary && (
+        <tr className="summary-row" id={summaryId}>
+          <td colSpan={6}>
+            <Summary state={summary} />
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 

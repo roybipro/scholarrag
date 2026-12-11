@@ -10,6 +10,11 @@ from scholarrag.generation.citations import is_refusal, resolve_citations, split
 from scholarrag.generation.faithfulness import FaithfulnessChecker, faithfulness_score
 from scholarrag.generation.llm import LLM
 from scholarrag.generation.prompt import REFUSAL, SYSTEM_PROMPT, build_user_prompt
+from scholarrag.generation.summary import (
+    SUMMARY_QUESTION,
+    SUMMARY_SYSTEM,
+    build_summary_prompt,
+)
 from scholarrag.logs import StageTimer, get_logger
 from scholarrag.models import Filters, QueryResponse, RetrievedChunk
 from scholarrag.retrieval.retriever import Retriever
@@ -23,7 +28,7 @@ class Answerer:
     def __init__(
         self,
         settings: Settings,
-        retriever: Retriever,
+        retriever: Retriever | None,  # None: only `summarize`, which does not search
         llm: LLM,
         checker: FaithfulnessChecker | None,
     ) -> None:
@@ -36,6 +41,7 @@ class Answerer:
         self, question: str, top_k: int | None, filters: Filters | None, timer: StageTimer
     ) -> tuple[list[RetrievedChunk], QueryResponse | None]:
         """Retrieve; returns a refusal response if nothing clears the FR-23 threshold."""
+        assert self.retriever is not None
         chunks = self.retriever.retrieve(question, top_k=top_k, filters=filters, timer=timer)
         threshold = self.settings.retrieval.min_score
         best = max((c.dense_score or 0.0 for c in chunks), default=0.0)
@@ -120,6 +126,16 @@ class Answerer:
         with timer.stage("generate"):
             answer = self.llm.complete(SYSTEM_PROMPT, build_user_prompt(question, chunks))
         return self._finish(question, answer, chunks, timer, check)
+
+    def summarize(
+        self, title: str, passages: list[RetrievedChunk], check: bool | None = None
+    ) -> QueryResponse:
+        """Summarize one paper from the given passages (US-7), with the same citation
+        resolution and faithfulness check as an answer."""
+        timer = StageTimer()
+        with timer.stage("generate"):
+            answer = self.llm.complete(SUMMARY_SYSTEM, build_summary_prompt(title, passages))
+        return self._finish(SUMMARY_QUESTION, answer, passages, timer, check)
 
     def ask_stream(
         self,

@@ -21,11 +21,19 @@ from scholarrag import __version__
 from scholarrag.config import load_settings
 from scholarrag.evaluation.runner import load_run
 from scholarrag.generation.llm import LLMError
+from scholarrag.generation.summary import DEFAULT_PASSAGES
 from scholarrag.ingest.pipeline import SUPPORTED_SUFFIXES, is_supported
 from scholarrag.logs import get_logger, setup_logging
-from scholarrag.models import Chunk, CompareResponse, DocumentInfo, Filters, QueryResponse
+from scholarrag.models import (
+    Chunk,
+    CompareResponse,
+    DocumentInfo,
+    Filters,
+    QueryResponse,
+    SummaryResponse,
+)
 from scholarrag.retrieval.index import IndexMismatchError
-from scholarrag.service import ScholarRAG
+from scholarrag.service import NoTextError, ScholarRAG
 
 log = get_logger("api")
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -44,6 +52,12 @@ class CompareRequest(BaseModel):
     doc_ids: list[str] = Field(min_length=2, max_length=10)
     dimension: str = Field(min_length=1, max_length=200)  # e.g. "dataset", "evaluation metric"
     top_k: int | None = Field(default=None, gt=0, le=50)
+    check: bool | None = None
+
+
+class SummarizeRequest(BaseModel):
+    doc_ids: list[str] = Field(min_length=1, max_length=10)
+    passages: int = Field(default=DEFAULT_PASSAGES, gt=0, le=50)  # read per paper
     check: bool | None = None
 
 
@@ -282,6 +296,18 @@ def create_app(service: ScholarRAG | None = None) -> FastAPI:
             raise HTTPException(503, str(exc)) from exc
         except IndexMismatchError as exc:
             raise HTTPException(409, str(exc)) from exc
+
+    @app.post("/summarize", response_model=SummaryResponse)
+    def summarize(req: SummarizeRequest) -> SummaryResponse:
+        """Summarize papers: one cited summary per paper."""
+        try:
+            return svc.summarize(req.doc_ids, passages=req.passages, check=req.check)
+        except KeyError as exc:
+            raise HTTPException(404, f"no document {exc.args[0]}") from exc
+        except NoTextError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except LLMError as exc:
+            raise HTTPException(503, str(exc)) from exc
 
     @app.post("/eval/run")
     def eval_run(req: EvalRequest) -> dict[str, Any]:

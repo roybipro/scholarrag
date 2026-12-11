@@ -99,6 +99,22 @@ class PaperComparison(BaseModel):
     response: QueryResponse
 
 
+class PaperSummary(BaseModel):
+    """One paper's cited summary. `response.retrieved_chunks` holds the passages it read."""
+
+    doc_id: str
+    title: str
+    passages_read: int
+    passages_total: int
+    response: QueryResponse
+
+
+class SummaryResponse(BaseModel):
+    """`POST /summarize`: one summary per paper, each citing only its own paper."""
+
+    papers: list[PaperSummary] = Field(default_factory=list)
+
+
 class CompareResponse(BaseModel):
     """`POST /compare`: the same question asked of each paper separately."""
 

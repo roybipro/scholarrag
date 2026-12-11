@@ -30,11 +30,12 @@ from scholarrag.evaluation.report import build_report, report_latex, report_mark
 from scholarrag.evaluation.variants import parse_variant
 from scholarrag.generation.faithfulness import FaithfulnessChecker, LLMJudge, NLIJudge
 from scholarrag.generation.llm import LLMError, build_llm
+from scholarrag.generation.summary import DEFAULT_PASSAGES
 from scholarrag.ingest.ocr import OcrUnavailableError
 from scholarrag.logs import setup_logging
 from scholarrag.models import Filters
 from scholarrag.retrieval.index import IndexMismatchError
-from scholarrag.service import ScholarRAG
+from scholarrag.service import NoTextError, ScholarRAG
 
 app = typer.Typer(
     help="ScholarRAG: grounded Q&A over your research papers, with citations.",
@@ -252,6 +253,46 @@ def ask(
         typer.echo(json.dumps(data, indent=2))
     else:
         _print_answer(data)
+
+
+@app.command()
+def summarize(
+    ctx: typer.Context,
+    doc_ids: Annotated[list[str] | None, typer.Argument(
+        help="Document IDs (see `scholarrag docs`).")] = None,
+    tag: Annotated[list[str] | None, typer.Option(
+        "--tag", "-t", help="Also summarize every searchable paper with this tag.")] = None,
+    passages: Annotated[int, typer.Option(
+        "--passages", "-n", min=1, help="Passages read per paper, spread over its sections."
+    )] = DEFAULT_PASSAGES,
+    check: Annotated[bool | None, typer.Option("--check/--no-check",
+                                               help="Run the faithfulness checker.")] = None,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Summarize papers, one cited summary each, to decide what to read in depth."""
+    service = _service(ctx)
+    wanted = list(doc_ids or [])
+    if tag:
+        wanted += [d.id for d in service.registry.list_documents()
+                   if d.status == "indexed" and set(tag) & set(d.tags)]
+    if not wanted:
+        _fail(f"no searchable papers tagged {', '.join(tag)}" if tag
+              else "give at least one document ID or --tag")
+    try:
+        result = service.summarize(wanted, passages=passages, check=check)
+    except KeyError as exc:
+        _fail(f"no document {exc.args[0]}")
+        return
+    except (LLMError, NoTextError) as exc:
+        _fail(str(exc))
+        return
+    if as_json:
+        typer.echo(json.dumps(result.model_dump(), indent=2))
+        return
+    for paper in result.papers:
+        typer.echo(f"\n{paper.title}  ({paper.doc_id})")
+        typer.secho(f"Read {paper.passages_read} of {paper.passages_total} passages", dim=True)
+        _print_answer(paper.response.model_dump())
 
 
 @app.command("eval")

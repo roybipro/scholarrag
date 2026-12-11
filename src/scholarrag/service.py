@@ -16,6 +16,7 @@ from scholarrag.evaluation.runner import load_gold, run_eval
 from scholarrag.generation.answerer import Answerer, StreamEvent
 from scholarrag.generation.faithfulness import FaithfulnessChecker, LLMJudge, NLIJudge
 from scholarrag.generation.llm import LLM, build_llm
+from scholarrag.generation.summary import DEFAULT_PASSAGES, as_retrieved, select_passages
 from scholarrag.ingest.chunking import chunk_document
 from scholarrag.ingest.ocr import OcrEngine, OcrUnavailableError, TesseractOcr
 from scholarrag.ingest.pdf import sha256_file
@@ -24,9 +25,12 @@ from scholarrag.logs import get_logger
 from scholarrag.models import (
     Chunk,
     CompareResponse,
+    DocumentInfo,
     Filters,
     PaperComparison,
+    PaperSummary,
     QueryResponse,
+    SummaryResponse,
 )
 from scholarrag.retrieval.embedder import Embedder, build_embedder
 from scholarrag.retrieval.index import VectorIndex
@@ -55,6 +59,11 @@ class RechunkReport:
 
 # Asked of each paper in `compare`; the answerer's prompt still requires citations.
 COMPARE_QUESTION = "What does this paper report about {dimension}?"
+
+
+class NoTextError(ValueError):
+    """A paper has no searchable text (e.g. a scan added without OCR)."""
+
 
 class ScholarRAG:
     def __init__(
@@ -307,6 +316,40 @@ class ScholarRAG:
             check: bool | None = None) -> QueryResponse:
         return self.answerer().ask(question, top_k=top_k, filters=filters, check=check)
 
+    def _documents(self, doc_ids: Iterable[str]) -> list[DocumentInfo]:
+        """The documents, de-duplicated, in order. Raises KeyError for an unknown ID."""
+        docs = []
+        for doc_id in dict.fromkeys(doc_ids):
+            doc = self.registry.get_document(doc_id)
+            if doc is None:
+                raise KeyError(doc_id)
+            docs.append(doc)
+        return docs
+
+    def summarize(self, doc_ids: list[str], passages: int = DEFAULT_PASSAGES,
+                  check: bool | None = None) -> SummaryResponse:
+        """Summarize each paper on its own, from up to `passages` passages spread over its
+        sections (US-7). Raises KeyError for an unknown doc_id and NoTextError for a paper
+        without text, both before any LLM call."""
+        work = []
+        for doc in self._documents(doc_ids):
+            chunks = self.registry.chunks_for(doc.id)
+            if not chunks:
+                raise NoTextError(f"{doc.id} ({doc.title}) has no searchable text; "
+                                  "if it is a scan, turn on OCR and run `scholarrag ocr`")
+            work.append((doc, chunks))
+        # No search, so no need to load the index and embedding model.
+        answerer = Answerer(self.settings, None, self.llm, self.checker)
+        papers = []
+        for doc, chunks in work:
+            picked = as_retrieved(select_passages(chunks, passages), doc.title)
+            papers.append(PaperSummary(
+                doc_id=doc.id, title=doc.title,
+                passages_read=len(picked), passages_total=len(chunks),
+                response=answerer.summarize(doc.title, picked, check=check),
+            ))
+        return SummaryResponse(papers=papers)
+
     def compare(self, doc_ids: list[str], dimension: str, top_k: int | None = None,
                 check: bool | None = None) -> CompareResponse:
         """Compare papers on one dimension (e.g. "dataset", "evaluation metric").
@@ -314,12 +357,7 @@ class ScholarRAG:
         Asks the same question once per paper with retrieval limited to that paper, so every
         answer cites only its own paper. Raises KeyError for an unknown doc_id.
         """
-        docs = []
-        for doc_id in dict.fromkeys(doc_ids):  # de-duplicate, keep order
-            doc = self.registry.get_document(doc_id)
-            if doc is None:
-                raise KeyError(doc_id)
-            docs.append(doc)
+        docs = self._documents(doc_ids)
         question = COMPARE_QUESTION.format(dimension=dimension.strip())
         answerer = self.answerer()
         papers = [

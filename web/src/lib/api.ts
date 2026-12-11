@@ -70,6 +70,14 @@ export interface QueryResponse {
   latency_ms: Record<string, number>;
 }
 
+export interface PaperSummary {
+  doc_id: string;
+  title: string;
+  passages_read: number;
+  passages_total: number;
+  response: QueryResponse;
+}
+
 export interface ChunkContext {
   chunk: Chunk;
   document: DocumentInfo;
@@ -161,6 +169,8 @@ export const api = {
     form.append("file", file);
     return request<UploadResult>("/documents", { method: "POST", body: form });
   },
+  summarize: (docId: string) =>
+    request<{ papers: PaperSummary[] }>("/summarize", { method: "POST", ...json({ doc_ids: [docId] }) }),
   rebuildIndex: () => request<{ chunks: number }>("/index/rebuild", { method: "POST" }),
   chunk: (id: string, context = 1) =>
     request<ChunkContext>(`/chunks/${encodeURIComponent(id)}?context=${context}`),

@@ -9,7 +9,12 @@ interface Props {
   turn: Turn;
   activeN: number | null;
   onCite: (n: number) => void;
+  /** Advice shown under a refusal; the default suits a question. */
+  refusedHint?: string;
 }
+
+const REFUSED_HINT =
+  "None of the retrieved passages answer this. Try other wording, search the whole papers, or add the paper that covers it.";
 
 function Cite({ n, active, onCite }: { n: number; active: boolean; onCite: (n: number) => void }) {
   return (
@@ -43,7 +48,7 @@ function ClaimSpan({ claim, activeN, onCite }: { claim: Claim; activeN: number |
   );
 }
 
-export function Answer({ turn, activeN, onCite }: Props) {
+export function Answer({ turn, activeN, onCite, refusedHint = REFUSED_HINT }: Props) {
   const r = turn.response;
 
   if (turn.status === "error") {
@@ -58,10 +63,7 @@ export function Answer({ turn, activeN, onCite }: Props) {
     return (
       <div className="answer refused">
         <p>{r.answer}</p>
-        <p className="aside">
-          None of the retrieved passages answer this. Try other wording, search the whole papers, or add the paper
-          that covers it.
-        </p>
+        <p className="aside">{refusedHint}</p>
       </div>
     );
   }

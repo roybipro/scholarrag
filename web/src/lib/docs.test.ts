@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bibUploadMessage, doiUrl, formatAuthors, formatVenue, indexedMessage } from "./docs";
+import { bibUploadMessage, coverageNote, doiUrl, formatAuthors, formatVenue, indexedMessage } from "./docs";
 
 describe("indexedMessage", () => {
   it("plain when no OCR", () => {
@@ -47,4 +47,11 @@ describe("bibUploadMessage", () => {
     expect(
       bibUploadMessage("r.bib", { bib_linked: {}, bib_unmatched: ["a", "b", "c", "d", "e", "f", "g"] }),
     ).toBe("Linked 0 papers from r.bib. No paper for 7 entries: a, b, c, d, e and 2 more"));
+});
+
+describe("coverageNote", () => {
+  it("says when only part of the paper was read", () =>
+    expect(coverageNote(10, 64)).toBe("Based on 10 of 64 passages, spread over the paper's sections."));
+  it("says when everything was read", () => expect(coverageNote(3, 3)).toBe("Based on all 3 passages."));
+  it("handles a one-passage paper", () => expect(coverageNote(1, 1)).toBe("Based on the paper's only passage."));
 });
