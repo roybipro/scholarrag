@@ -720,6 +720,31 @@ td.actions button + button {
   margin-left: 0.25rem;
 }
 
+/* a summary opens under its paper's row */
+tr[data-open] > td {
+  border-bottom-color: transparent;
+}
+
+.summary-row > td {
+  padding: 0.25rem 0 2rem;
+}
+
+/* Stay as wide as the visible area while a wide table scrolls sideways. */
+.table-wrap {
+  container-type: inline-size;
+}
+
+.summary-row > td > * {
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+}
+
+.summary-row .turn {
+  padding: 0;
+  border-bottom: 0;
+}
+
 .editing input {
   width: 100%;
   min-width: 8rem;

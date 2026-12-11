@@ -25,6 +25,12 @@ export function indexedMessage(numChunks: number, ocr?: boolean): string {
   return `Added, ${numChunks} passages indexed${ocr ? " (text read with OCR)" : ""}`;
 }
 
+/** How much of the paper a summary is based on, so a partial reading is never hidden. */
+export function coverageNote(read: number, total: number): string {
+  if (read >= total) return total === 1 ? "Based on the paper's only passage." : `Based on all ${total} passages.`;
+  return `Based on ${read} of ${total} passages, spread over the paper's sections.`;
+}
+
 export const MAX_LISTED_KEYS = 5;
 
 /** Outcome line for a .bib upload, e.g. "Linked 3 papers from refs.bib. No paper for 2 entries: a, b". */

@@ -135,7 +135,7 @@ export function Notes({ turn, activeN, onSelect }: Props) {
       {rest.length > 0 && (
         <details className="uncited">
           <summary>
-            {rest.length} more {rest.length === 1 ? "passage was" : "passages were"} retrieved but not cited
+            {rest.length} more {rest.length === 1 ? "passage was" : "passages were"} read but not cited
           </summary>
           <ul className="reading">
             {rest.map((c) => (
